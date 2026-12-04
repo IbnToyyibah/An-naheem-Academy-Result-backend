@@ -1,9 +1,8 @@
 import { Router } from 'express';
 import bcrypt from 'bcryptjs';
-import { Parent, Student, User, Result, Session, Term, Subject, serialize, serializeMany } from '../config/db.js';
+import { Parent, Student, User, Session, Term, Subject, serializeMany } from '../config/db.js';
 import { authenticate, requireRole, signToken } from '../middleware/auth.js';
 import { admissionExactRegex, isValidAdmissionNumber, normalizeAdmissionNumber } from '../utils/admission.js';
-import { normalizeScore, calculateStudentPosition } from '../utils/grading.js';
 import { subjectSupportsClass } from '../utils/subject-level.js';
 
 const router = Router();
@@ -95,27 +94,6 @@ router.post('/parent/login', async (req, res, next) => {
     const latestSessionId = latestResult ? (latestResult.session_id?.id || latestResult.session_id?.toString?.()) : (sessions.find((s) => s.is_current)?.id || sessions[0]?.id || null);
     const latestTermId = latestResult ? (latestResult.term_id?.id || latestResult.term_id?.toString?.()) : (terms[0]?.id || null);
 
-    // fetch results for the selected session/term if available
-    let resultsRows = [];
-    if (latestSessionId && latestTermId) {
-      const rows = await Result.find({
-        student_id: student.id,
-        session_id: latestSessionId,
-        term_id: latestTermId
-      }).populate('subject_id').populate('session_id').populate('term_id');
-
-      resultsRows = rows.map((row) => ({
-        ...serialize(row),
-        subject_name: row.subject_id?.subject_name,
-        session_name: row.session_id?.session_name,
-        term_name: row.term_id?.term_name
-      })).sort((a, b) => (a.subject_name || '').localeCompare(b.subject_name || ''));
-    }
-
-    const totalScore = resultsRows.reduce((sum, r) => sum + Number(r.total || 0), 0);
-    const averageScore = resultsRows.length ? Number((totalScore / resultsRows.length).toFixed(2)) : 0;
-    const position = await calculateStudentPosition(latestSessionId, latestTermId, student.id);
-
     const token = signToken({
       id: parent.id,
       role: 'parent',
@@ -151,16 +129,6 @@ router.post('/parent/login', async (req, res, next) => {
           latestResult: latestResult
             ? { sessionId: latestSessionId, termId: latestTermId }
             : null
-        },
-        results: {
-          results: resultsRows,
-          summary: {
-            totalScore,
-            averageScore,
-            position,
-            attendance: resultsRows[0]?.attendance || null,
-            principalRemark: resultsRows[0]?.principal_remark || null
-          }
         }
       }
     });

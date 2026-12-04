@@ -1,7 +1,6 @@
 // Updated auth middleware to ensure studentId is available
 import jwt from 'jsonwebtoken';
-
-const DEFAULT_JWT_SECRET = 'eiASbrKoj26i88TldlJaWlxlOEog3fXXNLfiHVjsQmy';
+import { getJwtSecret } from '../utils/secrets.js';
 
 function inferRoleFromToken(payload) {
   if (payload?.role) return payload.role;
@@ -28,7 +27,7 @@ function normalizeUser(payload) {
 }
 
 export function signToken(payload) {
-  return jwt.sign(payload, process.env.JWT_SECRET || DEFAULT_JWT_SECRET, {
+  return jwt.sign(payload, getJwtSecret(), {
     expiresIn: process.env.JWT_EXPIRES_IN || '1d'
   });
 }
@@ -40,7 +39,7 @@ export function authenticate(req, res, next) {
   if (!token) return res.status(401).json({ message: 'Authentication token is required' });
 
   try {
-    const decoded = jwt.verify(token, process.env.JWT_SECRET || DEFAULT_JWT_SECRET);
+    const decoded = jwt.verify(token, getJwtSecret());
     req.user = normalizeUser(decoded);
 
     if (!req.user.role) {

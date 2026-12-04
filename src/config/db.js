@@ -130,6 +130,131 @@ const activityLogSchema = new mongoose.Schema({
 });
 idVirtual(activityLogSchema);
 
+const paymentSettingsSchema = new mongoose.Schema({
+  key: { type: String, required: true, unique: true, default: 'default' },
+  default_fee: { type: Number, required: true, default: 1000, min: 0 },
+  currency: { type: String, required: true, default: 'NGN', trim: true },
+  default_max_uses: { type: Number, required: true, default: 10, min: 0 },
+  allowed_gateways: {
+    type: [{ type: String, enum: ['paystack', 'flutterwave'] }],
+    default: ['paystack', 'flutterwave']
+  },
+  preferred_gateway: { type: String, enum: ['paystack', 'flutterwave'], default: 'paystack' },
+  updated_by: { type: String, default: 'system' }
+}, {
+  timestamps: { createdAt: 'created_at', updatedAt: 'updated_at' },
+  toJSON: { virtuals: true },
+  toObject: { virtuals: true }
+});
+idVirtual(paymentSettingsSchema);
+
+const resultAvailabilitySchema = new mongoose.Schema({
+  session_id: { type: mongoose.Schema.Types.ObjectId, ref: 'Session', required: true },
+  term_id: { type: mongoose.Schema.Types.ObjectId, ref: 'Term', required: true },
+  is_available: { type: Boolean, default: false },
+  fee_override: { type: Number, default: null, min: 0 },
+  unavailable_message: {
+    type: String,
+    default: 'Results for this academic session and term are not yet available.'
+  },
+  updated_by: { type: String, default: 'system' }
+}, {
+  timestamps: { createdAt: 'created_at', updatedAt: 'updated_at' },
+  toJSON: { virtuals: true },
+  toObject: { virtuals: true }
+});
+resultAvailabilitySchema.index({ session_id: 1, term_id: 1 }, { unique: true });
+idVirtual(resultAvailabilitySchema);
+
+const paymentSchema = new mongoose.Schema({
+  reference: { type: String, required: true, unique: true, trim: true },
+  student_id: { type: mongoose.Schema.Types.ObjectId, ref: 'Student', required: true },
+  session_id: { type: mongoose.Schema.Types.ObjectId, ref: 'Session', required: true },
+  term_id: { type: mongoose.Schema.Types.ObjectId, ref: 'Term', required: true },
+  gateway: { type: String, enum: ['paystack', 'flutterwave', 'manual'], required: true },
+  gateway_mode: { type: String, enum: ['live', 'test', 'sandbox', 'manual'], default: 'live' },
+  amount: { type: Number, required: true, min: 0 },
+  currency: { type: String, required: true, default: 'NGN', trim: true },
+  payer_email: { type: String, default: '', trim: true },
+  payer_phone: { type: String, default: '', trim: true },
+  status: { type: String, enum: ['pending', 'success', 'failed', 'abandoned'], default: 'pending' },
+  gateway_transaction_id: { type: String, default: null },
+  gateway_reference: { type: String, default: null },
+  authorization_url: { type: String, default: null },
+  gateway_channel: { type: String, default: null },
+  gateway_response: { type: String, default: null },
+  gateway_metadata: { type: mongoose.Schema.Types.Mixed, default: null },
+  paid_at: { type: Date, default: null },
+  verified_at: { type: Date, default: null },
+  verified_by: { type: String, default: null },
+  test_checkout_token: { type: String, default: null },
+  test_authorized_at: { type: Date, default: null },
+  notes: { type: String, default: '' }
+}, {
+  timestamps: { createdAt: 'created_at', updatedAt: 'updated_at' },
+  toJSON: { virtuals: true },
+  toObject: { virtuals: true }
+});
+paymentSchema.index(
+  { student_id: 1, session_id: 1, term_id: 1 },
+  { unique: true, partialFilterExpression: { status: 'success' } }
+);
+paymentSchema.index(
+  { student_id: 1, session_id: 1, term_id: 1 },
+  { unique: true, partialFilterExpression: { status: 'pending' } }
+);
+paymentSchema.index({ status: 1, created_at: -1 });
+idVirtual(paymentSchema);
+
+const accessCodeSchema = new mongoose.Schema({
+  code: { type: String, required: true, unique: true, uppercase: true, trim: true },
+  student_id: { type: mongoose.Schema.Types.ObjectId, ref: 'Student', required: true },
+  payment_id: { type: mongoose.Schema.Types.ObjectId, ref: 'Payment', required: true },
+  session_id: { type: mongoose.Schema.Types.ObjectId, ref: 'Session', required: true },
+  term_id: { type: mongoose.Schema.Types.ObjectId, ref: 'Term', required: true },
+  source: { type: String, enum: ['payment', 'admin_manual'], default: 'payment' },
+  status: { type: String, enum: ['active', 'revoked', 'expired'], default: 'active' },
+  max_uses: { type: Number, default: 10, min: 0 },
+  usage_count: { type: Number, default: 0, min: 0 },
+  last_used_at: { type: Date, default: null },
+  delivered_to_email: { type: String, default: '' },
+  delivered_to_phone: { type: String, default: '' },
+  delivery_status: { type: String, default: 'pending' },
+  delivery_detail: { type: String, default: '' },
+  generated_by: { type: String, default: 'system' },
+  revoked_at: { type: Date, default: null },
+  revoked_by: { type: String, default: null },
+  revoke_reason: { type: String, default: '' }
+}, {
+  timestamps: { createdAt: 'created_at', updatedAt: 'updated_at' },
+  toJSON: { virtuals: true },
+  toObject: { virtuals: true }
+});
+accessCodeSchema.index({ payment_id: 1 }, { unique: true });
+accessCodeSchema.index({ student_id: 1, session_id: 1, term_id: 1, status: 1 });
+idVirtual(accessCodeSchema);
+
+const accessCodeUsageSchema = new mongoose.Schema({
+  access_code_id: { type: mongoose.Schema.Types.ObjectId, ref: 'AccessCode', default: null },
+  code_entered: { type: String, required: true, trim: true },
+  student_id: { type: mongoose.Schema.Types.ObjectId, ref: 'Student', default: null },
+  admission_number: { type: String, default: '', trim: true },
+  session_id: { type: mongoose.Schema.Types.ObjectId, ref: 'Session', default: null },
+  term_id: { type: mongoose.Schema.Types.ObjectId, ref: 'Term', default: null },
+  outcome: { type: String, enum: ['success', 'denied'], required: true },
+  reason: { type: String, default: '' },
+  channel: { type: String, enum: ['public_portal', 'parent_portal'], default: 'public_portal' },
+  ip_address: { type: String, default: '' },
+  user_agent: { type: String, default: '' }
+}, {
+  timestamps: { createdAt: 'created_at', updatedAt: false },
+  toJSON: { virtuals: true },
+  toObject: { virtuals: true }
+});
+accessCodeUsageSchema.index({ created_at: -1 });
+accessCodeUsageSchema.index({ access_code_id: 1, created_at: -1 });
+idVirtual(accessCodeUsageSchema);
+
 export const User = mongoose.model('User', userSchema);
 export const Class = mongoose.model('Class', classSchema);
 export const Parent = mongoose.model('Parent', parentSchema);
@@ -139,6 +264,11 @@ export const Session = mongoose.model('Session', sessionSchema);
 export const Term = mongoose.model('Term', termSchema);
 export const Result = mongoose.model('Result', resultSchema);
 export const ActivityLog = mongoose.model('ActivityLog', activityLogSchema);
+export const PaymentSettings = mongoose.model('PaymentSettings', paymentSettingsSchema);
+export const ResultAvailability = mongoose.model('ResultAvailability', resultAvailabilitySchema);
+export const Payment = mongoose.model('Payment', paymentSchema);
+export const AccessCode = mongoose.model('AccessCode', accessCodeSchema);
+export const AccessCodeUsage = mongoose.model('AccessCodeUsage', accessCodeUsageSchema);
 
 export function serialize(doc) {
   if (!doc) return null;
@@ -193,6 +323,11 @@ export async function seedLookups() {
   );
 
   await Promise.all([
+    Session.updateMany({}, { $set: { is_current: false } }),
+    Term.updateMany({}, { $set: { is_current: false } })
+  ]);
+
+  await Promise.all([
     ...['JSS 1', 'JSS 2', 'JSS 3', 'SS 1', 'SS 2', 'SS 3'].map((class_name) =>
       Class.updateOne({ class_name }, { $setOnInsert: { class_name } }, { upsert: true })
     ),
@@ -205,12 +340,12 @@ export async function seedLookups() {
     ),
     Session.updateOne(
       { session_name: '2025/2026' },
-      { $setOnInsert: { session_name: '2025/2026' }, $set: { is_current: true } },
+      { $setOnInsert: { session_name: '2025/2026' }, $set: { is_current: false } },
       { upsert: true }
     ),
     Session.updateOne(
       { session_name: '2026/2027' },
-      { $setOnInsert: { session_name: '2026/2027', is_current: false } },
+      { $setOnInsert: { session_name: '2026/2027' }, $set: { is_current: true } },
       { upsert: true }
     ),
     ...['First Term', 'Second Term', 'Third Term'].map((term_name) =>
@@ -218,7 +353,7 @@ export async function seedLookups() {
         { term_name },
         {
           $setOnInsert: { term_name },
-          $set: { is_current: term_name === 'Third Term' }
+          $set: { is_current: term_name === 'First Term' }
         },
         { upsert: true }
       )
@@ -231,6 +366,43 @@ export async function seedLookups() {
     { $set: { email: 'admin', password: adminPassword, role: 'admin' } },
     { upsert: true }
   );
+
+  await PaymentSettings.updateOne(
+    { key: 'default' },
+    {
+      $setOnInsert: {
+        key: 'default',
+        default_fee: 1000,
+        currency: 'NGN',
+        default_max_uses: 10,
+        allowed_gateways: ['paystack', 'flutterwave'],
+        preferred_gateway: 'paystack',
+        updated_by: 'system'
+      }
+    },
+    { upsert: true }
+  );
+
+  const [currentSession, currentTerm] = await Promise.all([
+    Session.findOne({ is_current: true }),
+    Term.findOne({ is_current: true })
+  ]);
+  if (currentSession && currentTerm) {
+    await ResultAvailability.updateOne(
+      { session_id: currentSession._id, term_id: currentTerm._id },
+      {
+        $setOnInsert: {
+          session_id: currentSession._id,
+          term_id: currentTerm._id,
+          is_available: true,
+          fee_override: null,
+          unavailable_message: 'Results for this academic session and term are not yet available.',
+          updated_by: 'system'
+        }
+      },
+      { upsert: true }
+    );
+  }
 }
 
 export async function connectDb({ seed = true } = {}) {
