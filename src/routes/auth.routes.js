@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import bcrypt from 'bcryptjs';
-import { Parent, Student, User, Session, Term, Subject, serializeMany } from '../config/db.js';
+import { Parent, Student, User, Result, Session, Term, Subject, serializeMany } from '../config/db.js';
 import { authenticate, requireRole, signToken } from '../middleware/auth.js';
 import { admissionExactRegex, isValidAdmissionNumber, normalizeAdmissionNumber } from '../utils/admission.js';
 import { subjectSupportsClass } from '../utils/subject-level.js';
