@@ -4,13 +4,21 @@ import mongoose from 'mongoose';
 import {
   AccessCode,
   AccessCodeUsage,
-  Payment,
+  ClassAccessCode,
   PaymentSettings,
   ResultAvailability
 } from '../config/db.js';
 import { logActivity } from './activity.js';
 import { getJwtSecret } from './secrets.js';
 const CODE_ALPHABET = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
+export const CLASS_ACCESS_CODES = Object.freeze({
+  'JSS 1': 'ANA-2017-JSS1',
+  'JSS 2': 'ANA-2020-JSS2',
+  'JSS 3': 'ANA-BECE-JSS3',
+  'SS 1': 'ANA-2SSS-SS1',
+  'SS 2': 'ANA-MOCK-SS2',
+  'SS 3': 'ANA-WAEC-2027'
+});
 
 export function normalizeAccessCode(raw = '') {
   return String(raw || '').trim().toUpperCase().replace(/\s+/g, '');
@@ -30,6 +38,11 @@ export function generateRandomCodeString() {
   return `ANA-${chars.slice(0, 4)}-${chars.slice(4, 8)}-${chars.slice(8, 12)}`;
 }
 
+export function hashClassAccessCode(code = '', sessionId = '', termId = '') {
+  const scope = sessionId && termId ? `${String(sessionId)}:${String(termId)}:` : '';
+  return crypto.createHash('sha256').update(`${scope}${normalizeAccessCode(code)}`).digest('hex');
+}
+
 export async function generateUniqueAccessCodeString() {
   for (let attempt = 0; attempt < 10; attempt += 1) {
     const candidate = generateRandomCodeString();
@@ -46,9 +59,7 @@ export async function getEffectiveSettings() {
       key: 'default',
       default_fee: 1000,
       currency: 'NGN',
-      default_max_uses: 10,
-      allowed_gateways: ['paystack', 'flutterwave'],
-      preferred_gateway: 'paystack'
+      default_max_uses: 10
     });
   }
   return settings;
@@ -124,18 +135,22 @@ export async function issueAccessCodeForVerifiedPayment({
   }
 }
 
-export function signResultAccessToken({ studentId, sessionId, termId, accessCodeId }) {
-  return jwt.sign(
-    {
-      purpose: 'result_access',
-      studentId: String(studentId),
-      sessionId: String(sessionId),
-      termId: String(termId),
-      accessCodeId: String(accessCodeId)
-    },
-    getJwtSecret(),
-    { expiresIn: '30m' }
-  );
+export function signResultAccessToken({
+  studentId,
+  sessionId,
+  termId,
+  accessCodeId,
+  classAccessCodeId
+}) {
+  const claims = {
+    purpose: 'result_access',
+    studentId: String(studentId),
+    sessionId: String(sessionId),
+    termId: String(termId)
+  };
+  if (accessCodeId) claims.accessCodeId = String(accessCodeId);
+  if (classAccessCodeId) claims.classAccessCodeId = String(classAccessCodeId);
+  return jwt.sign(claims, getJwtSecret(), { expiresIn: '30m' });
 }
 
 export function verifyResultAccessToken(token) {
@@ -148,6 +163,7 @@ export function verifyResultAccessToken(token) {
 
 export async function recordAccessUsage({
   accessCodeDoc = null,
+  classAccessCodeDoc = null,
   codeEntered,
   studentId = null,
   admissionNumber = '',
@@ -166,6 +182,7 @@ export async function recordAccessUsage({
 
   await AccessCodeUsage.create({
     access_code_id: accessCodeDoc?._id || null,
+    class_access_code_id: classAccessCodeDoc?._id || null,
     code_entered: maskAccessCode(codeEntered || 'EMPTY'),
     student_id: studentId || null,
     admission_number: admissionNumber || '',
@@ -177,6 +194,102 @@ export async function recordAccessUsage({
     ip_address: ip,
     user_agent: userAgent
   });
+}
+
+async function validateClassAccessCode({
+  student,
+  sessionId,
+  termId,
+  normalizedCode,
+  channel,
+  req
+}) {
+  const scopedTokenHash = hashClassAccessCode(normalizedCode, sessionId, termId);
+  const classAccessCodeDoc = await ClassAccessCode.findOne({ token_hash: scopedTokenHash })
+    || await ClassAccessCode.findOne({ token_hash: hashClassAccessCode(normalizedCode) });
+  if (!classAccessCodeDoc) return null;
+
+  const studentClassId = student?.class_id?._id || student?.class_id;
+  const matchesClass = String(classAccessCodeDoc.class_id) === String(studentClassId);
+  const matchesSession = String(classAccessCodeDoc.session_id) === String(sessionId);
+  const matchesTerm = String(classAccessCodeDoc.term_id) === String(termId);
+
+  if (!matchesClass || !matchesSession || !matchesTerm) {
+    await recordAccessUsage({
+      classAccessCodeDoc,
+      codeEntered: normalizedCode,
+      studentId: student?._id || student?.id,
+      admissionNumber: student?.admission_number,
+      sessionId,
+      termId,
+      outcome: 'denied',
+      reason: !matchesClass ? 'wrong_class' : 'wrong_session_or_term',
+      channel,
+      req
+    });
+    const error = new Error("This class access code does not match the student's class, session, and term.");
+    error.status = 403;
+    error.code = 'ACCESS_CODE_MISMATCH';
+    throw error;
+  }
+
+  if (classAccessCodeDoc.status !== 'active') {
+    await recordAccessUsage({
+      classAccessCodeDoc,
+      codeEntered: normalizedCode,
+      studentId: student?._id || student?.id,
+      admissionNumber: student?.admission_number,
+      sessionId,
+      termId,
+      outcome: 'denied',
+      reason: `class_code_${classAccessCodeDoc.status}`,
+      channel,
+      req
+    });
+    const error = new Error('This class access code is no longer active.');
+    error.status = 403;
+    error.code = 'ACCESS_CODE_INACTIVE';
+    throw error;
+  }
+
+  const updated = await ClassAccessCode.findOneAndUpdate(
+    { _id: classAccessCodeDoc._id, status: 'active' },
+    { $inc: { usage_count: 1 }, $set: { last_used_at: new Date() } },
+    { new: true }
+  );
+  if (!updated) {
+    await recordAccessUsage({
+      classAccessCodeDoc,
+      codeEntered: normalizedCode,
+      studentId: student?._id || student?.id,
+      admissionNumber: student?.admission_number,
+      sessionId,
+      termId,
+      outcome: 'denied',
+      reason: 'class_code_unavailable',
+      channel,
+      req
+    });
+    const error = new Error('This class access code can no longer be used.');
+    error.status = 403;
+    error.code = 'ACCESS_CODE_UNAVAILABLE';
+    throw error;
+  }
+
+  await recordAccessUsage({
+    classAccessCodeDoc: updated,
+    codeEntered: normalizedCode,
+    studentId: student?._id || student?.id,
+    admissionNumber: student?.admission_number,
+    sessionId,
+    termId,
+    outcome: 'success',
+    reason: 'validated_class_code',
+    channel,
+    req
+  });
+
+  return { accessCodeDoc: null, classAccessCodeDoc: updated, payment: null };
 }
 
 export async function validateAndConsumeAccessCode({
@@ -229,6 +342,16 @@ export async function validateAndConsumeAccessCode({
 
   const accessCodeDoc = await AccessCode.findOne({ code: normalizedCode });
   if (!accessCodeDoc) {
+    const classCodeResult = await validateClassAccessCode({
+      student,
+      sessionId,
+      termId,
+      normalizedCode,
+      channel,
+      req
+    });
+    if (classCodeResult) return classCodeResult;
+
     await recordAccessUsage({
       codeEntered: normalizedCode,
       studentId,
@@ -307,26 +430,6 @@ export async function validateAndConsumeAccessCode({
     throw err;
   }
 
-  const payment = await Payment.findById(accessCodeDoc.payment_id);
-  if (!payment || payment.status !== 'success') {
-    await recordAccessUsage({
-      accessCodeDoc,
-      codeEntered: normalizedCode,
-      studentId,
-      admissionNumber: student.admission_number,
-      sessionId,
-      termId,
-      outcome: 'denied',
-      reason: 'payment_not_verified',
-      channel,
-      req
-    });
-    const err = new Error('The payment linked to this access code has not been verified.');
-    err.status = 403;
-    err.code = 'PAYMENT_NOT_VERIFIED';
-    throw err;
-  }
-
   if (accessCodeDoc.max_uses > 0 && accessCodeDoc.usage_count >= accessCodeDoc.max_uses) {
     await recordAccessUsage({
       accessCodeDoc,
@@ -379,5 +482,5 @@ export async function validateAndConsumeAccessCode({
     req
   });
 
-  return { accessCodeDoc: updated, payment };
+  return { accessCodeDoc: updated, payment: null };
 }

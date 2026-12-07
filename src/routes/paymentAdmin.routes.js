@@ -3,8 +3,11 @@ import mongoose from 'mongoose';
 import {
   AccessCode,
   AccessCodeUsage,
+  Class,
+  ClassAccessCode,
   Payment,
   PaymentSettings,
+  ResultAccessToken,
   ResultAvailability,
   Session,
   Student,
@@ -18,11 +21,14 @@ import {
   normalizeAdmissionNumber
 } from '../utils/admission.js';
 import {
-  getGatewayCapabilities,
-  verifyGatewayTransaction
-} from '../utils/paymentGateway.js';
+  generateResultAccessToken,
+  getMoniepointTransferDetails,
+  hashResultAccessToken
+} from '../utils/moniepoint.js';
 import {
+  CLASS_ACCESS_CODES,
   getEffectiveSettings,
+  hashClassAccessCode,
   issueAccessCodeForVerifiedPayment,
   maskAccessCode
 } from '../utils/accessCode.js';
@@ -32,6 +38,7 @@ import { finalizeVerifiedPayment } from './payment.routes.js';
 
 const router = Router();
 router.use(authenticate, requireRole('admin'));
+const CLASS_NAMES = Object.keys(CLASS_ACCESS_CODES);
 
 router.get('/overview', async (_req, res, next) => {
   try {
@@ -46,6 +53,8 @@ router.get('/overview', async (_req, res, next) => {
       failedCount,
       activeCodesCount,
       revokedCodesCount,
+      activeClassCodesCount,
+      revokedClassCodesCount,
       usageSuccessCount,
       usageDeniedCount
     ] = await Promise.all([
@@ -59,9 +68,11 @@ router.get('/overview', async (_req, res, next) => {
       ]),
       Payment.countDocuments({ status: 'success' }),
       Payment.countDocuments({ status: 'pending' }),
-      Payment.countDocuments({ status: { $in: ['failed', 'abandoned'] } }),
+      Payment.countDocuments({ status: { $in: ['failed', 'abandoned', 'reversed', 'expired'] } }),
       AccessCode.countDocuments({ status: 'active' }),
       AccessCode.countDocuments({ status: 'revoked' }),
+      ClassAccessCode.countDocuments({ status: 'active' }),
+      ClassAccessCode.countDocuments({ status: 'revoked' }),
       AccessCodeUsage.countDocuments({ outcome: 'success' }),
       AccessCodeUsage.countDocuments({ outcome: 'denied' })
     ]);
@@ -71,11 +82,9 @@ router.get('/overview', async (_req, res, next) => {
         default_fee: Number(settings.default_fee),
         currency: settings.currency || 'NGN',
         default_max_uses: Number(settings.default_max_uses ?? 10),
-        allowed_gateways: settings.allowed_gateways || ['paystack', 'flutterwave'],
-        preferred_gateway: settings.preferred_gateway || 'paystack',
         updated_at: settings.updated_at
       },
-      gateways: getGatewayCapabilities(),
+      transfer: getMoniepointTransferDetails(),
       sessions: serializeMany(sessions),
       terms: serializeMany(terms),
       availabilities: availabilities.map((item) => ({
@@ -92,8 +101,8 @@ router.get('/overview', async (_req, res, next) => {
         successfulPayments: successCount,
         pendingPayments: pendingCount,
         failedPayments: failedCount,
-        activeCodes: activeCodesCount,
-        revokedCodes: revokedCodesCount,
+        activeCodes: activeCodesCount + activeClassCodesCount,
+        revokedCodes: revokedCodesCount + revokedClassCodesCount,
         successfulRedemptions: usageSuccessCount,
         deniedAttempts: usageDeniedCount
       }
@@ -107,23 +116,12 @@ router.put('/settings', async (req, res, next) => {
   try {
     const defaultFee = Number(req.body.default_fee);
     const defaultMaxUses = Number(req.body.default_max_uses ?? 10);
-    const allowedGateways = Array.isArray(req.body.allowed_gateways)
-      ? [...new Set(req.body.allowed_gateways.filter((g) => ['paystack', 'flutterwave'].includes(g)))]
-      : ['paystack', 'flutterwave'];
-    const preferredGateway = ['paystack', 'flutterwave'].includes(req.body.preferred_gateway)
-      ? req.body.preferred_gateway
-      : (allowedGateways[0] || 'paystack');
-
     if (!Number.isFinite(defaultFee) || defaultFee <= 0) {
       return res.status(400).json({ message: 'Default fee must be a valid amount greater than zero.' });
     }
     if (!Number.isFinite(defaultMaxUses) || defaultMaxUses < 0) {
       return res.status(400).json({ message: 'Maximum code uses must be 0 (unlimited) or greater.' });
     }
-    if (!allowedGateways.length) {
-      return res.status(400).json({ message: 'Select at least one enabled payment gateway.' });
-    }
-
     const updated = await PaymentSettings.findOneAndUpdate(
       { key: 'default' },
       {
@@ -131,8 +129,6 @@ router.put('/settings', async (req, res, next) => {
           default_fee: defaultFee,
           currency: 'NGN',
           default_max_uses: Math.floor(defaultMaxUses),
-          allowed_gateways: allowedGateways,
-          preferred_gateway: allowedGateways.includes(preferredGateway) ? preferredGateway : allowedGateways[0],
           updated_by: req.user?.email || 'admin'
         }
       },
@@ -145,9 +141,7 @@ router.put('/settings', async (req, res, next) => {
       settings: {
         default_fee: updated.default_fee,
         currency: updated.currency,
-        default_max_uses: updated.default_max_uses,
-        allowed_gateways: updated.allowed_gateways,
-        preferred_gateway: updated.preferred_gateway
+        default_max_uses: updated.default_max_uses
       }
     });
   } catch (error) {
@@ -230,10 +224,10 @@ router.get('/records', async (req, res, next) => {
     const limit = Math.min(Math.max(Number(req.query.limit || 100), 1), 300);
 
     const filter = {};
-    if (status && ['pending', 'success', 'failed', 'abandoned'].includes(status)) {
+    if (status && ['pending', 'success', 'failed', 'abandoned', 'reversed', 'expired'].includes(status)) {
       filter.status = status;
     }
-    if (gateway && ['paystack', 'flutterwave', 'manual'].includes(gateway)) {
+    if (gateway && ['moniepoint', 'paystack', 'flutterwave', 'manual'].includes(gateway)) {
       filter.gateway = gateway;
     }
     if (sessionId && mongoose.Types.ObjectId.isValid(sessionId)) {
@@ -261,6 +255,7 @@ router.get('/records', async (req, res, next) => {
       filter.$or = [
         { reference: regex },
         { gateway_transaction_id: regex },
+        { transaction_reference: regex },
         { payer_email: regex },
         { payer_phone: regex },
         ...(studentIds.length ? [{ student_id: { $in: studentIds } }] : []),
@@ -288,6 +283,7 @@ router.get('/records', async (req, res, next) => {
           gateway: payment.gateway,
           gateway_mode: payment.gateway_mode,
           gateway_transaction_id: payment.gateway_transaction_id,
+          transaction_reference: payment.transaction_reference,
           gateway_channel: payment.gateway_channel,
           gateway_response: payment.gateway_response,
           amount: payment.amount,
@@ -298,6 +294,9 @@ router.get('/records', async (req, res, next) => {
           paid_at: payment.paid_at,
           verified_at: payment.verified_at,
           verified_by: payment.verified_by,
+          bank_name: payment.bank_name,
+          account_name: payment.account_name,
+          account_number: payment.account_number,
           created_at: payment.created_at,
           student: payment.student_id
             ? {
@@ -353,26 +352,351 @@ router.post('/records/:id/verify', async (req, res, next) => {
       });
       return res.json({ message: 'Payment already verified', ...result });
     }
-    if (payment.gateway === 'manual') {
-      return res.status(400).json({ message: 'Manual payment records do not support gateway re-query.' });
+    if (payment.status === 'pending' && payment.expires_at && payment.expires_at <= new Date()) {
+      payment.status = 'expired';
+      await payment.save();
+      return res.status(410).json({ message: 'This payment instruction has expired. Ask the student to create a new transfer reference.' });
     }
-
-    const verification = await verifyGatewayTransaction({ payment });
-    if (!verification.verified) {
-      if (['failed', 'abandoned'].includes(verification.status)) {
-        payment.status = verification.status;
-        payment.gateway_response = verification.message || 'Verification failed';
-        await payment.save();
-      }
-      return res.status(402).json({
-        verified: false,
-        status: verification.status || payment.status,
-        message: verification.message || 'Gateway did not confirm payment yet.'
+    if (payment.gateway !== 'moniepoint') {
+      return res.status(409).json({
+        message: 'Only direct Moniepoint transfers can be reconciled here. No third-party payment verification is enabled.'
       });
     }
 
-    const result = await finalizeVerifiedPayment({ payment, verification });
-    res.json({ message: 'Payment verified and access code generated', verified: true, ...result });
+    const transactionReference = String(req.body?.transactionReference || '').trim();
+    const submittedAmount = Number(req.body?.amount);
+    if (!transactionReference || transactionReference.length > 120) {
+      return res.status(400).json({ message: 'Enter the transaction reference from the Moniepoint account statement.' });
+    }
+    if (req.body?.confirmedInBankStatement !== true) {
+      return res.status(400).json({ message: 'Confirm that the transfer is credited in the Moniepoint account statement before reconciling.' });
+    }
+    if (!Number.isFinite(submittedAmount)
+      || Math.round(submittedAmount * 100) !== Math.round(Number(payment.amount) * 100)) {
+      return res.status(400).json({ message: 'The credited transfer amount must exactly match the payment amount.' });
+    }
+    const duplicateTransaction = await Payment.findOne({
+      transaction_reference: transactionReference,
+      _id: { $ne: payment._id }
+    });
+    if (duplicateTransaction) {
+      return res.status(409).json({ message: 'This bank transaction reference is already linked to another payment.' });
+    }
+
+    const result = await finalizeVerifiedPayment({
+      payment,
+      verification: {
+        gatewayTransactionId: transactionReference,
+        transactionReference,
+        channel: 'moniepoint_bank_transfer',
+        gatewayResponse: 'Transfer manually reconciled against the Moniepoint account statement.',
+        verifiedBy: req.user?.email || 'admin_reconciliation'
+      }
+    });
+    res.json({ message: 'Transfer reconciled and result access enabled.', verified: true, ...result });
+  } catch (error) {
+    if (error?.code === 11000) {
+      return res.status(409).json({ message: 'This bank transaction reference or result entitlement has already been recorded.' });
+    }
+    next(error);
+  }
+});
+
+router.post('/records/:id/reverse', async (req, res, next) => {
+  try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(400).json({ message: 'Invalid payment ID.' });
+    }
+    const reason = String(req.body?.reason || '').trim();
+    if (!reason) {
+      return res.status(400).json({ message: 'A reason is required to record a reversal.' });
+    }
+    if (req.body?.confirmedInBankStatement !== true) {
+      return res.status(400).json({ message: 'Confirm that the reversal appears in the Moniepoint account statement.' });
+    }
+
+    const payment = await Payment.findById(req.params.id);
+    if (!payment) return res.status(404).json({ message: 'Payment record not found.' });
+    if (payment.gateway !== 'moniepoint' || payment.status !== 'success') {
+      return res.status(409).json({ message: 'Only a verified Moniepoint transfer can be marked reversed.' });
+    }
+
+    const updated = await Payment.findOneAndUpdate(
+      { _id: payment._id, status: 'success' },
+      {
+        $set: {
+          status: 'reversed',
+          reversed_at: new Date(),
+          reversed_by: req.user?.email || 'admin',
+          gateway_response: `Transfer reversal confirmed in bank statement: ${reason}`
+        }
+      },
+      { new: true }
+    );
+    if (!updated) return res.status(409).json({ message: 'Payment status changed; refresh the record before retrying.' });
+
+    await Promise.all([
+      ResultAccessToken.updateMany(
+        { payment_id: payment._id, status: 'active' },
+        { $set: { status: 'revoked' } }
+      ),
+      AccessCode.updateMany(
+        { payment_id: payment._id, status: 'active' },
+        {
+          $set: {
+            status: 'revoked',
+            revoked_at: new Date(),
+            revoked_by: req.user?.email || 'admin',
+            revoke_reason: `Payment reversed: ${reason}`
+          }
+        }
+      )
+    ]);
+
+    await logActivity('Admin', `Marked Moniepoint payment ${payment.reference} reversed (${reason})`);
+    res.json({ message: 'Reversal recorded and linked result access revoked.', status: updated.status });
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.post('/records/:id/fail', async (req, res, next) => {
+  try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(400).json({ message: 'Invalid payment ID.' });
+    }
+    const reason = String(req.body?.reason || '').trim();
+    if (!reason) return res.status(400).json({ message: 'A reason is required to mark a transfer failed.' });
+
+    const updated = await Payment.findOneAndUpdate(
+      { _id: req.params.id, gateway: 'moniepoint', status: 'pending' },
+      {
+        $set: {
+          status: 'failed',
+          gateway_response: `Marked failed by administrator: ${reason}`,
+          verified_by: req.user?.email || 'admin'
+        }
+      },
+      { new: true }
+    );
+    if (!updated) {
+      return res.status(409).json({ message: 'Only a pending Moniepoint transfer can be marked failed.' });
+    }
+    await logActivity('Admin', `Marked Moniepoint payment ${updated.reference} failed (${reason})`);
+    res.json({ message: 'Transfer marked failed.', status: updated.status });
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.post('/records/:id/access-token', async (req, res, next) => {
+  try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(400).json({ message: 'Invalid payment ID.' });
+    }
+    const payment = await Payment.findOne({
+      _id: req.params.id,
+      gateway: 'moniepoint',
+      status: 'success'
+    });
+    if (!payment) {
+      return res.status(404).json({ message: 'A verified Moniepoint payment is required to issue a result token.' });
+    }
+
+    const token = generateResultAccessToken();
+    const tokenData = {
+      token_hash: hashResultAccessToken(token),
+      student_id: payment.student_id,
+      payment_id: payment._id,
+      session_id: payment.session_id,
+      term_id: payment.term_id,
+      status: 'active',
+      expires_at: new Date(Date.now() + 24 * 60 * 60 * 1000),
+      used_at: null
+    };
+    const existing = await ResultAccessToken.findOne({ payment_id: payment._id });
+    if (existing) {
+      Object.assign(existing, tokenData);
+      await existing.save();
+    } else {
+      await ResultAccessToken.create(tokenData);
+    }
+
+    await logActivity('Admin', `Reissued one-time result token for Moniepoint payment ${payment.reference}`);
+    res.json({
+      message: 'One-time result token reissued. Copy it now; only its hash is stored.',
+      token,
+      expiresAt: tokenData.expires_at
+    });
+  } catch (error) {
+    if (error?.code === 11000) {
+      return res.status(409).json({ message: 'A result token already exists for this payment. Refresh and retry.' });
+    }
+    next(error);
+  }
+});
+
+router.get('/class-codes', async (req, res, next) => {
+  try {
+    const { sessionId, termId } = req.query;
+    if (!mongoose.Types.ObjectId.isValid(sessionId) || !mongoose.Types.ObjectId.isValid(termId)) {
+      return res.status(400).json({ message: 'Select a valid academic session and term.' });
+    }
+
+    const [session, term, classes, classCodes] = await Promise.all([
+      Session.findById(sessionId),
+      Term.findById(termId),
+      Class.find({ class_name: { $in: CLASS_NAMES } }),
+      ClassAccessCode.find({
+        session_id: sessionId,
+        term_id: termId
+      }).sort({ created_at: -1 })
+    ]);
+    if (!session || !term) {
+      return res.status(404).json({ message: 'Academic session or term was not found.' });
+    }
+
+    const classByName = new Map(classes.map((item) => [item.class_name, item]));
+    const codeByClassId = new Map();
+    for (const item of classCodes) {
+      const classId = String(item.class_id);
+      if (!codeByClassId.has(classId)) codeByClassId.set(classId, item);
+    }
+    res.json({
+      session: { id: session.id, name: session.session_name },
+      term: { id: term.id, name: term.term_name },
+      classes: CLASS_NAMES.map((className) => {
+        const classRecord = classByName.get(className);
+        const accessCode = classRecord ? codeByClassId.get(String(classRecord._id)) : null;
+        const hasCurrentCode = accessCode?.token_hash === hashClassAccessCode(
+          CLASS_ACCESS_CODES[className],
+          session.id,
+          term.id
+        );
+        return {
+          className,
+          id: accessCode?.id || null,
+          status: accessCode?.status === 'active' && !hasCurrentCode
+            ? 'legacy_active'
+            : accessCode?.status || 'not_generated',
+          code: accessCode?.status === 'active' && hasCurrentCode
+            ? CLASS_ACCESS_CODES[className]
+            : null,
+          usageCount: accessCode?.usage_count || 0,
+          lastUsedAt: accessCode?.last_used_at || null,
+          generatedAt: accessCode?.created_at || null
+        };
+      })
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.post('/class-codes/generate', async (req, res, next) => {
+  try {
+    const { sessionId, termId } = req.body;
+    if (!mongoose.Types.ObjectId.isValid(sessionId) || !mongoose.Types.ObjectId.isValid(termId)) {
+      return res.status(400).json({ message: 'Select a valid academic session and term.' });
+    }
+
+    const [session, term, classes] = await Promise.all([
+      Session.findById(sessionId),
+      Term.findById(termId),
+      Class.find({ class_name: { $in: CLASS_NAMES } })
+    ]);
+    if (!session || !term) {
+      return res.status(404).json({ message: 'Academic session or term was not found.' });
+    }
+
+    const classByName = new Map(classes.map((item) => [item.class_name, item]));
+    const missingClasses = CLASS_NAMES.filter((className) => !classByName.has(className));
+    if (missingClasses.length) {
+      return res.status(409).json({
+        message: `Create the missing classes before generating codes: ${missingClasses.join(', ')}.`
+      });
+    }
+
+    const existingCodes = await ClassAccessCode.find({
+      class_id: { $in: classes.map((item) => item._id) },
+      session_id: session._id,
+      term_id: term._id
+    }).sort({ created_at: -1 });
+    const existingByClassId = new Map();
+    for (const item of existingCodes) {
+      const classId = String(item.class_id);
+      const current = existingByClassId.get(classId);
+      if (!current || (item.status === 'active' && current.status !== 'active')) {
+        existingByClassId.set(classId, item);
+      }
+    }
+
+    const generatedCodes = [];
+    for (const className of CLASS_NAMES) {
+      const classRecord = classByName.get(className);
+      const code = CLASS_ACCESS_CODES[className];
+      const tokenHash = hashClassAccessCode(code, session.id, term.id);
+      const existing = existingByClassId.get(String(classRecord._id));
+      if (existing) {
+        existing.token_hash = tokenHash;
+        existing.status = 'active';
+        existing.generated_by = req.user?.email || 'admin';
+        existing.revoked_at = null;
+        existing.revoked_by = null;
+        existing.revoke_reason = '';
+        await existing.save();
+      } else {
+        await ClassAccessCode.create({
+          token_hash: tokenHash,
+          class_id: classRecord._id,
+          session_id: session._id,
+          term_id: term._id,
+          status: 'active',
+          generated_by: req.user?.email || 'admin'
+        });
+      }
+      generatedCodes.push({ className, code });
+    }
+
+    await logActivity(
+      'Admin',
+      `Activated the six fixed class access codes for ${session.session_name} - ${term.term_name}`
+    );
+    res.json({
+      message: `Activated the six class access codes for ${session.session_name} - ${term.term_name}.`,
+      codes: generatedCodes
+    });
+  } catch (error) {
+    if (error?.code === 11000) {
+      return res.status(409).json({ message: 'A class access code changed during activation. Refresh and retry.' });
+    }
+    next(error);
+  }
+});
+
+router.post('/class-codes/:id/revoke', async (req, res, next) => {
+  try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(400).json({ message: 'Invalid class access code ID.' });
+    }
+    const accessCode = await ClassAccessCode.findById(req.params.id).populate('class_id');
+    if (!accessCode) {
+      return res.status(404).json({ message: 'Class access code not found.' });
+    }
+    if (accessCode.status !== 'active') {
+      return res.status(400).json({ message: 'Only active class access codes can be revoked.' });
+    }
+
+    accessCode.status = 'revoked';
+    accessCode.revoked_at = new Date();
+    accessCode.revoked_by = req.user?.email || 'admin';
+    accessCode.revoke_reason = String(req.body?.reason || 'Revoked by administrator').trim();
+    await accessCode.save();
+    await logActivity(
+      'Admin',
+      `Revoked class access code for ${accessCode.class_id?.class_name || 'class'} (${accessCode._id})`
+    );
+    res.json({ message: 'Class access code revoked successfully.' });
   } catch (error) {
     next(error);
   }
@@ -530,6 +854,11 @@ router.post('/codes/generate', async (req, res, next) => {
     if (!payment) {
       return res.status(409).json({
         message: 'An access code can only be issued after a verified payment exists for this student, session, and term.'
+      });
+    }
+    if (payment.gateway === 'moniepoint') {
+      return res.status(409).json({
+        message: 'Moniepoint payments use one-time hashed result tokens. Request the token from the student payment status page instead.'
       });
     }
 
@@ -706,16 +1035,19 @@ router.get('/usage-history', async (req, res, next) => {
       filter.term_id = new mongoose.Types.ObjectId(termId);
     }
     if (codeId && mongoose.Types.ObjectId.isValid(codeId)) {
-      filter.access_code_id = new mongoose.Types.ObjectId(codeId);
+      filter.$or = [
+        { access_code_id: new mongoose.Types.ObjectId(codeId) },
+        { class_access_code_id: new mongoose.Types.ObjectId(codeId) }
+      ];
     }
     if (search) {
       const regex = new RegExp(search.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
-      filter.$or = [
+      filter.$and = [{ $or: [
         { admission_number: regex },
         { code_entered: regex },
         { reason: regex },
         { ip_address: regex }
-      ];
+      ] }];
     }
 
     const usages = await AccessCodeUsage.find(filter)
@@ -723,6 +1055,7 @@ router.get('/usage-history', async (req, res, next) => {
       .populate('session_id')
       .populate('term_id')
       .populate('access_code_id')
+      .populate({ path: 'class_access_code_id', populate: { path: 'class_id' } })
       .sort({ created_at: -1 })
       .limit(limit);
 
@@ -731,6 +1064,7 @@ router.get('/usage-history', async (req, res, next) => {
         id: item.id,
         code_entered: item.code_entered,
         code_full: item.access_code_id?.code || null,
+        class_name: item.class_access_code_id?.class_id?.class_name || '',
         admission_number: item.admission_number || item.student_id?.admission_number || '',
         student_name: item.student_id
           ? `${item.student_id.first_name} ${item.student_id.last_name}`.trim()

@@ -135,11 +135,6 @@ const paymentSettingsSchema = new mongoose.Schema({
   default_fee: { type: Number, required: true, default: 1000, min: 0 },
   currency: { type: String, required: true, default: 'NGN', trim: true },
   default_max_uses: { type: Number, required: true, default: 10, min: 0 },
-  allowed_gateways: {
-    type: [{ type: String, enum: ['paystack', 'flutterwave'] }],
-    default: ['paystack', 'flutterwave']
-  },
-  preferred_gateway: { type: String, enum: ['paystack', 'flutterwave'], default: 'paystack' },
   updated_by: { type: String, default: 'system' }
 }, {
   timestamps: { createdAt: 'created_at', updatedAt: 'updated_at' },
@@ -171,14 +166,20 @@ const paymentSchema = new mongoose.Schema({
   student_id: { type: mongoose.Schema.Types.ObjectId, ref: 'Student', required: true },
   session_id: { type: mongoose.Schema.Types.ObjectId, ref: 'Session', required: true },
   term_id: { type: mongoose.Schema.Types.ObjectId, ref: 'Term', required: true },
-  gateway: { type: String, enum: ['paystack', 'flutterwave', 'manual'], required: true },
+  gateway: { type: String, enum: ['moniepoint', 'paystack', 'flutterwave', 'manual'], required: true },
   gateway_mode: { type: String, enum: ['live', 'test', 'sandbox', 'manual'], default: 'live' },
+  student_name: { type: String, default: '' },
+  admission_number: { type: String, default: '' },
+  bank_name: { type: String, default: '' },
+  account_name: { type: String, default: '' },
+  account_number: { type: String, default: '' },
   amount: { type: Number, required: true, min: 0 },
   currency: { type: String, required: true, default: 'NGN', trim: true },
   payer_email: { type: String, default: '', trim: true },
   payer_phone: { type: String, default: '', trim: true },
-  status: { type: String, enum: ['pending', 'success', 'failed', 'abandoned'], default: 'pending' },
+  status: { type: String, enum: ['pending', 'success', 'failed', 'abandoned', 'reversed', 'expired'], default: 'pending' },
   gateway_transaction_id: { type: String, default: null },
+  transaction_reference: { type: String, default: null, trim: true },
   gateway_reference: { type: String, default: null },
   authorization_url: { type: String, default: null },
   gateway_channel: { type: String, default: null },
@@ -187,8 +188,12 @@ const paymentSchema = new mongoose.Schema({
   paid_at: { type: Date, default: null },
   verified_at: { type: Date, default: null },
   verified_by: { type: String, default: null },
+  reversed_at: { type: Date, default: null },
+  reversed_by: { type: String, default: null },
   test_checkout_token: { type: String, default: null },
   test_authorized_at: { type: Date, default: null },
+  status_token_hash: { type: String, default: null, select: false },
+  expires_at: { type: Date, default: null },
   notes: { type: String, default: '' }
 }, {
   timestamps: { createdAt: 'created_at', updatedAt: 'updated_at' },
@@ -204,7 +209,28 @@ paymentSchema.index(
   { unique: true, partialFilterExpression: { status: 'pending' } }
 );
 paymentSchema.index({ status: 1, created_at: -1 });
+paymentSchema.index(
+  { transaction_reference: 1 },
+  { unique: true, partialFilterExpression: { transaction_reference: { $type: 'string' } } }
+);
 idVirtual(paymentSchema);
+
+const resultAccessTokenSchema = new mongoose.Schema({
+  token_hash: { type: String, required: true, unique: true },
+  student_id: { type: mongoose.Schema.Types.ObjectId, ref: 'Student', required: true },
+  payment_id: { type: mongoose.Schema.Types.ObjectId, ref: 'Payment', required: true, unique: true },
+  session_id: { type: mongoose.Schema.Types.ObjectId, ref: 'Session', required: true },
+  term_id: { type: mongoose.Schema.Types.ObjectId, ref: 'Term', required: true },
+  status: { type: String, enum: ['active', 'used', 'revoked', 'expired'], default: 'active' },
+  expires_at: { type: Date, required: true },
+  used_at: { type: Date, default: null }
+}, {
+  timestamps: { createdAt: 'created_at', updatedAt: 'updated_at' },
+  toJSON: { virtuals: true },
+  toObject: { virtuals: true }
+});
+resultAccessTokenSchema.index({ student_id: 1, session_id: 1, term_id: 1, status: 1 });
+idVirtual(resultAccessTokenSchema);
 
 const accessCodeSchema = new mongoose.Schema({
   code: { type: String, required: true, unique: true, uppercase: true, trim: true },
@@ -234,8 +260,32 @@ accessCodeSchema.index({ payment_id: 1 }, { unique: true });
 accessCodeSchema.index({ student_id: 1, session_id: 1, term_id: 1, status: 1 });
 idVirtual(accessCodeSchema);
 
+const classAccessCodeSchema = new mongoose.Schema({
+  token_hash: { type: String, required: true, unique: true },
+  class_id: { type: mongoose.Schema.Types.ObjectId, ref: 'Class', required: true },
+  session_id: { type: mongoose.Schema.Types.ObjectId, ref: 'Session', required: true },
+  term_id: { type: mongoose.Schema.Types.ObjectId, ref: 'Term', required: true },
+  status: { type: String, enum: ['active', 'revoked', 'expired'], default: 'active' },
+  usage_count: { type: Number, default: 0, min: 0 },
+  last_used_at: { type: Date, default: null },
+  generated_by: { type: String, default: 'admin' },
+  revoked_at: { type: Date, default: null },
+  revoked_by: { type: String, default: null },
+  revoke_reason: { type: String, default: '' }
+}, {
+  timestamps: { createdAt: 'created_at', updatedAt: 'updated_at' },
+  toJSON: { virtuals: true },
+  toObject: { virtuals: true }
+});
+classAccessCodeSchema.index(
+  { class_id: 1, session_id: 1, term_id: 1 },
+  { unique: true, partialFilterExpression: { status: 'active' } }
+);
+idVirtual(classAccessCodeSchema);
+
 const accessCodeUsageSchema = new mongoose.Schema({
   access_code_id: { type: mongoose.Schema.Types.ObjectId, ref: 'AccessCode', default: null },
+  class_access_code_id: { type: mongoose.Schema.Types.ObjectId, ref: 'ClassAccessCode', default: null },
   code_entered: { type: String, required: true, trim: true },
   student_id: { type: mongoose.Schema.Types.ObjectId, ref: 'Student', default: null },
   admission_number: { type: String, default: '', trim: true },
@@ -267,7 +317,9 @@ export const ActivityLog = mongoose.model('ActivityLog', activityLogSchema);
 export const PaymentSettings = mongoose.model('PaymentSettings', paymentSettingsSchema);
 export const ResultAvailability = mongoose.model('ResultAvailability', resultAvailabilitySchema);
 export const Payment = mongoose.model('Payment', paymentSchema);
+export const ResultAccessToken = mongoose.model('ResultAccessToken', resultAccessTokenSchema);
 export const AccessCode = mongoose.model('AccessCode', accessCodeSchema);
+export const ClassAccessCode = mongoose.model('ClassAccessCode', classAccessCodeSchema);
 export const AccessCodeUsage = mongoose.model('AccessCodeUsage', accessCodeUsageSchema);
 
 export function serialize(doc) {
@@ -375,8 +427,6 @@ export async function seedLookups() {
         default_fee: 1000,
         currency: 'NGN',
         default_max_uses: 10,
-        allowed_gateways: ['paystack', 'flutterwave'],
-        preferred_gateway: 'paystack',
         updated_by: 'system'
       }
     },

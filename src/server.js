@@ -14,6 +14,7 @@ import parentRoutes from './routes/parent.routes.js';
 import publicRoutes from './routes/public.routes.js';
 import paymentRoutes from './routes/payment.routes.js';
 import resultAccessRoutes from './routes/resultAccess.routes.js';
+import resultTokenRoutes from './routes/resultToken.routes.js';
 import paymentAdminRoutes from './routes/paymentAdmin.routes.js';
 import { errorHandler, notFound } from './middleware/errors.js';
 import { connectDb, getDbConnectionError, isDbConnected } from './config/db.js';
@@ -38,7 +39,7 @@ app.use(cors({
   },
   credentials: false,
   methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-  allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With', 'X-Access-Code', 'X-Result-Token'],
+  allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With', 'X-Access-Code', 'X-Result-Token', 'X-Payment-Token'],
   maxAge: 3600
 }));
 
@@ -92,6 +93,7 @@ app.use('/api/public', publicRoutes);
 app.use('/api/payments', paymentRoutes);
 app.use('/api/result-access', resultAccessRoutes);
 app.use('/api', lookupRoutes);
+app.use('/api/results', resultTokenRoutes);
 app.use('/api/results', resultRoutes);
 app.use('/api/parent', parentRoutes);
 app.use(notFound);

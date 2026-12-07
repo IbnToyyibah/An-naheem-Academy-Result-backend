@@ -2,6 +2,7 @@ import { Router } from 'express';
 import mongoose from 'mongoose';
 import {
   AccessCode,
+  ClassAccessCode,
   Payment,
   Result,
   ResultAvailability,
@@ -22,7 +23,7 @@ import {
   validateAndConsumeAccessCode,
   verifyResultAccessToken
 } from '../utils/accessCode.js';
-import { getGatewayCapabilities } from '../utils/paymentGateway.js';
+import { getMoniepointTransferDetails } from '../utils/moniepoint.js';
 import { maskEmail, maskPhone, sendAccessCodeNotification } from '../utils/notifications.js';
 import { buildStudentResultSheet } from '../utils/resultSheet.js';
 
@@ -86,10 +87,8 @@ router.get('/lookups', async (req, res, next) => {
       paymentSettings: {
         default_fee: Number(settings.default_fee),
         currency: settings.currency || 'NGN',
-        allowed_gateways: settings.allowed_gateways || ['paystack', 'flutterwave'],
-        preferred_gateway: settings.preferred_gateway || 'paystack'
+        transfer: getMoniepointTransferDetails()
       },
-      gateways: getGatewayCapabilities(),
       nextTermStart: 'SEPTEMBER 21ST, 2026'
     });
   } catch (error) {
@@ -163,9 +162,7 @@ router.get('/payment-status', async (req, res, next) => {
       registeredEmail: maskEmail(student.parent_id?.email || ''),
       registeredPhone: maskPhone(student.parent_id?.phone || ''),
       hasRegisteredContact: Boolean(student.parent_id?.email || student.parent_id?.phone),
-      allowedGateways: config.settings.allowed_gateways || ['paystack', 'flutterwave'],
-      preferredGateway: config.settings.preferred_gateway || 'paystack',
-      gateways: getGatewayCapabilities()
+      transfer: getMoniepointTransferDetails()
     });
   } catch (error) {
     next(error);
@@ -277,7 +274,9 @@ router.get('/results', async (req, res, next) => {
         });
       }
 
-      const activeCode = await AccessCode.findById(decoded.accessCodeId);
+      const activeCode = decoded.classAccessCodeId
+        ? await ClassAccessCode.findById(decoded.classAccessCodeId)
+        : await AccessCode.findById(decoded.accessCodeId);
       if (!activeCode || activeCode.status !== 'active') {
         return res.status(403).json({
           code: 'ACCESS_CODE_REVOKED',
@@ -285,22 +284,28 @@ router.get('/results', async (req, res, next) => {
         });
       }
 
-      const payment = await Payment.findById(activeCode.payment_id);
-      if (!payment || payment.status !== 'success') {
-        return res.status(403).json({
-          code: 'PAYMENT_NOT_VERIFIED',
-          message: 'Payment verification is required before viewing results.'
-        });
+      if (decoded.classAccessCodeId) {
+        if (
+          String(activeCode.class_id) !== String(student.class_id?._id || student.class_id) ||
+          String(activeCode.session_id) !== String(sessionId) ||
+          String(activeCode.term_id) !== String(termId)
+        ) {
+          return res.status(403).json({
+            code: 'ACCESS_CODE_MISMATCH',
+            message: 'This class access code does not match the selected class, session, and term.'
+          });
+        }
       }
 
       accessCodeInfo = {
         id: activeCode.id,
+        scope: decoded.classAccessCodeId ? 'class' : 'student',
         usageCount: activeCode.usage_count,
-        maxUses: activeCode.max_uses,
-        paymentReference: payment.reference
+        maxUses: decoded.classAccessCodeId ? 0 : activeCode.max_uses,
+        paymentReference: null
       };
     } else if (rawCode) {
-      const { accessCodeDoc, payment } = await validateAndConsumeAccessCode({
+      const { accessCodeDoc, classAccessCodeDoc, payment } = await validateAndConsumeAccessCode({
         student,
         sessionId,
         termId,
@@ -312,13 +317,15 @@ router.get('/results', async (req, res, next) => {
         studentId: student.id,
         sessionId,
         termId,
-        accessCodeId: accessCodeDoc.id
+        accessCodeId: accessCodeDoc?.id,
+        classAccessCodeId: classAccessCodeDoc?.id
       });
       accessCodeInfo = {
-        id: accessCodeDoc.id,
-        usageCount: accessCodeDoc.usage_count,
-        maxUses: accessCodeDoc.max_uses,
-        paymentReference: payment.reference
+        id: classAccessCodeDoc?.id || accessCodeDoc.id,
+        scope: classAccessCodeDoc ? 'class' : 'student',
+        usageCount: classAccessCodeDoc?.usage_count ?? accessCodeDoc.usage_count,
+        maxUses: classAccessCodeDoc ? 0 : accessCodeDoc.max_uses,
+        paymentReference: payment?.reference || null
       };
     } else {
       return res.status(402).json({

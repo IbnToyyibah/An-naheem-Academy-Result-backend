@@ -62,7 +62,7 @@ router.post('/verify', async (req, res, next) => {
       return res.status(404).json({ message: 'Academic session or term was not found.' });
     }
 
-    const { accessCodeDoc, payment } = await validateAndConsumeAccessCode({
+    const { accessCodeDoc, classAccessCodeDoc, payment } = await validateAndConsumeAccessCode({
       student,
       sessionId,
       termId,
@@ -76,7 +76,8 @@ router.post('/verify', async (req, res, next) => {
       studentId: student.id,
       sessionId: session.id,
       termId: term.id,
-      accessCodeId: accessCodeDoc.id
+      accessCodeId: accessCodeDoc?.id,
+      classAccessCodeId: classAccessCodeDoc?.id
     });
 
     const serializedStudent = serialize(student);
@@ -85,11 +86,12 @@ router.post('/verify', async (req, res, next) => {
       verified: true,
       resultToken,
       accessCodeInfo: {
-        id: accessCodeDoc.id,
-        status: accessCodeDoc.status,
-        usageCount: accessCodeDoc.usage_count,
-        maxUses: accessCodeDoc.max_uses,
-        paymentReference: payment.reference
+        id: classAccessCodeDoc?.id || accessCodeDoc.id,
+        scope: classAccessCodeDoc ? 'class' : 'student',
+        status: classAccessCodeDoc?.status || accessCodeDoc.status,
+        usageCount: classAccessCodeDoc?.usage_count ?? accessCodeDoc.usage_count,
+        maxUses: classAccessCodeDoc ? 0 : accessCodeDoc.max_uses,
+        paymentReference: payment?.reference || null
       },
       student: {
         ...serializedStudent,
