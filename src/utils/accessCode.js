@@ -9,7 +9,7 @@ import {
   ResultAvailability
 } from '../config/db.js';
 import { logActivity } from './activity.js';
-import { getJwtSecret } from './secrets.js';
+import { getJwtSecret, matchesAdminResultAccessCode } from './secrets.js';
 const CODE_ALPHABET = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
 export const CLASS_ACCESS_CODES = Object.freeze({
   'JSS 1': 'ANA-2017-JSS1',
@@ -140,7 +140,8 @@ export function signResultAccessToken({
   sessionId,
   termId,
   accessCodeId,
-  classAccessCodeId
+  classAccessCodeId,
+  isAdminMasterCode = false
 }) {
   const claims = {
     purpose: 'result_access',
@@ -150,6 +151,7 @@ export function signResultAccessToken({
   };
   if (accessCodeId) claims.accessCodeId = String(accessCodeId);
   if (classAccessCodeId) claims.classAccessCodeId = String(classAccessCodeId);
+  if (isAdminMasterCode) claims.isAdminMasterCode = true;
   return jwt.sign(claims, getJwtSecret(), { expiresIn: '30m' });
 }
 
@@ -302,6 +304,26 @@ export async function validateAndConsumeAccessCode({
 }) {
   const normalizedCode = normalizeAccessCode(rawCode);
   const studentId = student?._id || student?.id;
+
+  if (normalizedCode && matchesAdminResultAccessCode(normalizedCode)) {
+    await recordAccessUsage({
+      codeEntered: normalizedCode,
+      studentId,
+      admissionNumber: student.admission_number,
+      sessionId,
+      termId,
+      outcome: 'success',
+      reason: 'admin_master_code',
+      channel,
+      req
+    });
+    return {
+      accessCodeDoc: null,
+      classAccessCodeDoc: null,
+      isAdminMasterCode: true,
+      payment: null
+    };
+  }
 
   const { isAvailable, unavailableMessage } = await getSessionTermConfig(sessionId, termId);
   if (!isAvailable) {

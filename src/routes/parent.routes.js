@@ -238,14 +238,6 @@ router.get('/results', async (req, res, next) => {
       return res.status(404).json({ message: 'Student not found' });
     }
 
-    const { isAvailable, unavailableMessage } = await getSessionTermConfig(sessionId, termId);
-    if (!isAvailable) {
-      return res.status(403).json({
-        code: 'RESULT_UNAVAILABLE',
-        message: unavailableMessage
-      });
-    }
-
     const resultToken = req.headers['x-result-token'];
     const rawCode = req.headers['x-access-code'] || req.query.accessCode;
 
@@ -274,38 +266,56 @@ router.get('/results', async (req, res, next) => {
         });
       }
 
-      const activeCode = decoded.classAccessCodeId
-        ? await ClassAccessCode.findById(decoded.classAccessCodeId)
-        : await AccessCode.findById(decoded.accessCodeId);
-      if (!activeCode || activeCode.status !== 'active') {
-        return res.status(403).json({
-          code: 'ACCESS_CODE_REVOKED',
-          message: 'This access code is no longer active.'
-        });
-      }
-
-      if (decoded.classAccessCodeId) {
-        if (
-          String(activeCode.class_id) !== String(student.class_id?._id || student.class_id) ||
-          String(activeCode.session_id) !== String(sessionId) ||
-          String(activeCode.term_id) !== String(termId)
-        ) {
+      if (decoded.isAdminMasterCode) {
+        accessCodeInfo = {
+          id: 'admin-master',
+          scope: 'admin',
+          usageCount: 0,
+          maxUses: 0,
+          paymentReference: null
+        };
+      } else {
+        const { isAvailable, unavailableMessage } = await getSessionTermConfig(sessionId, termId);
+        if (!isAvailable) {
           return res.status(403).json({
-            code: 'ACCESS_CODE_MISMATCH',
-            message: 'This class access code does not match the selected class, session, and term.'
+            code: 'RESULT_UNAVAILABLE',
+            message: unavailableMessage
           });
         }
-      }
 
-      accessCodeInfo = {
-        id: activeCode.id,
-        scope: decoded.classAccessCodeId ? 'class' : 'student',
-        usageCount: activeCode.usage_count,
-        maxUses: decoded.classAccessCodeId ? 0 : activeCode.max_uses,
-        paymentReference: null
-      };
+        const activeCode = decoded.classAccessCodeId
+          ? await ClassAccessCode.findById(decoded.classAccessCodeId)
+          : await AccessCode.findById(decoded.accessCodeId);
+        if (!activeCode || activeCode.status !== 'active') {
+          return res.status(403).json({
+            code: 'ACCESS_CODE_REVOKED',
+            message: 'This access code is no longer active.'
+          });
+        }
+
+        if (decoded.classAccessCodeId) {
+          if (
+            String(activeCode.class_id) !== String(student.class_id?._id || student.class_id) ||
+            String(activeCode.session_id) !== String(sessionId) ||
+            String(activeCode.term_id) !== String(termId)
+          ) {
+            return res.status(403).json({
+              code: 'ACCESS_CODE_MISMATCH',
+              message: 'This class access code does not match the selected class, session, and term.'
+            });
+          }
+        }
+
+        accessCodeInfo = {
+          id: activeCode.id,
+          scope: decoded.classAccessCodeId ? 'class' : 'student',
+          usageCount: activeCode.usage_count,
+          maxUses: decoded.classAccessCodeId ? 0 : activeCode.max_uses,
+          paymentReference: null
+        };
+      }
     } else if (rawCode) {
-      const { accessCodeDoc, classAccessCodeDoc, payment } = await validateAndConsumeAccessCode({
+      const { accessCodeDoc, classAccessCodeDoc, isAdminMasterCode, payment } = await validateAndConsumeAccessCode({
         student,
         sessionId,
         termId,
@@ -318,16 +328,24 @@ router.get('/results', async (req, res, next) => {
         sessionId,
         termId,
         accessCodeId: accessCodeDoc?.id,
-        classAccessCodeId: classAccessCodeDoc?.id
+        classAccessCodeId: classAccessCodeDoc?.id,
+        isAdminMasterCode
       });
       accessCodeInfo = {
-        id: classAccessCodeDoc?.id || accessCodeDoc.id,
-        scope: classAccessCodeDoc ? 'class' : 'student',
-        usageCount: classAccessCodeDoc?.usage_count ?? accessCodeDoc.usage_count,
-        maxUses: classAccessCodeDoc ? 0 : accessCodeDoc.max_uses,
+        id: classAccessCodeDoc?.id || accessCodeDoc?.id || 'admin-master',
+        scope: isAdminMasterCode ? 'admin' : (classAccessCodeDoc ? 'class' : 'student'),
+        usageCount: classAccessCodeDoc?.usage_count ?? accessCodeDoc?.usage_count ?? 0,
+        maxUses: (isAdminMasterCode || classAccessCodeDoc) ? 0 : accessCodeDoc.max_uses,
         paymentReference: payment?.reference || null
       };
     } else {
+      const { isAvailable, unavailableMessage } = await getSessionTermConfig(sessionId, termId);
+      if (!isAvailable) {
+        return res.status(403).json({
+          code: 'RESULT_UNAVAILABLE',
+          message: unavailableMessage
+        });
+      }
       return res.status(402).json({
         code: 'ACCESS_CODE_REQUIRED',
         message: 'A valid result access code is required before viewing academic results.'

@@ -62,7 +62,7 @@ router.post('/verify', async (req, res, next) => {
       return res.status(404).json({ message: 'Academic session or term was not found.' });
     }
 
-    const { accessCodeDoc, classAccessCodeDoc, payment } = await validateAndConsumeAccessCode({
+    const { accessCodeDoc, classAccessCodeDoc, isAdminMasterCode, payment } = await validateAndConsumeAccessCode({
       student,
       sessionId,
       termId,
@@ -77,7 +77,8 @@ router.post('/verify', async (req, res, next) => {
       sessionId: session.id,
       termId: term.id,
       accessCodeId: accessCodeDoc?.id,
-      classAccessCodeId: classAccessCodeDoc?.id
+      classAccessCodeId: classAccessCodeDoc?.id,
+      isAdminMasterCode
     });
 
     const serializedStudent = serialize(student);
@@ -86,11 +87,11 @@ router.post('/verify', async (req, res, next) => {
       verified: true,
       resultToken,
       accessCodeInfo: {
-        id: classAccessCodeDoc?.id || accessCodeDoc.id,
-        scope: classAccessCodeDoc ? 'class' : 'student',
-        status: classAccessCodeDoc?.status || accessCodeDoc.status,
-        usageCount: classAccessCodeDoc?.usage_count ?? accessCodeDoc.usage_count,
-        maxUses: classAccessCodeDoc ? 0 : accessCodeDoc.max_uses,
+        id: classAccessCodeDoc?.id || accessCodeDoc?.id || 'admin-master',
+        scope: isAdminMasterCode ? 'admin' : (classAccessCodeDoc ? 'class' : 'student'),
+        status: classAccessCodeDoc?.status || accessCodeDoc?.status || 'active',
+        usageCount: classAccessCodeDoc?.usage_count ?? accessCodeDoc?.usage_count ?? 0,
+        maxUses: (isAdminMasterCode || classAccessCodeDoc) ? 0 : accessCodeDoc.max_uses,
         paymentReference: payment?.reference || null
       },
       student: {
