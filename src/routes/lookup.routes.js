@@ -4,7 +4,6 @@ import { authenticate, requireRole } from '../middleware/auth.js';
 import { logActivity } from '../utils/activity.js';
 
 const router = Router();
-router.use(authenticate, requireRole('admin'));
 
 const models = {
   classes: Class,
@@ -14,7 +13,7 @@ const models = {
 };
 
 function crudRoutes(table, column, label) {
-  router.get(`/${table}`, async (_req, res, next) => {
+  router.get(`/${table}`, authenticate, requireRole('admin'), async (_req, res, next) => {
     try {
       if (table === 'subjects') {
         const subjectOrder = [
@@ -48,7 +47,7 @@ function crudRoutes(table, column, label) {
     }
   });
 
-  router.post(`/${table}`, async (req, res, next) => {
+  router.post(`/${table}`, authenticate, requireRole('admin'), async (req, res, next) => {
     try {
       const value = req.body[column];
       const payload = { [column]: value };
@@ -68,7 +67,7 @@ function crudRoutes(table, column, label) {
     }
   });
 
-  router.put(`/${table}/:id`, async (req, res, next) => {
+  router.put(`/${table}/:id`, authenticate, requireRole('admin'), async (req, res, next) => {
     try {
       const value = req.body[column];
       const payload = { [column]: value };
@@ -90,7 +89,7 @@ function crudRoutes(table, column, label) {
     }
   });
 
-  router.delete(`/${table}/:id`, async (req, res, next) => {
+  router.delete(`/${table}/:id`, authenticate, requireRole('admin'), async (req, res, next) => {
     try {
       await models[table].findByIdAndDelete(req.params.id);
       await logActivity('Admin', `Deleted ${label}`);

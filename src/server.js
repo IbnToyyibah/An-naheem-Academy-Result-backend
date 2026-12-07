@@ -25,17 +25,21 @@ const __dirname = path.dirname(__filename);
 
 dotenv.config({ path: path.join(__dirname, '..', '.env') });
 
+const allowedOrigins = new Set([
+  'https://annaheem-academy-results.vercel.app',
+  ...String(process.env.CLIENT_URL || '')
+    .split(',')
+    .map((url) => url.trim())
+    .filter(Boolean)
+    .map((url) => new URL(url).origin)
+]);
+
 app.use(cors({
   origin(origin, callback) {
-    const allowedOrigins = String(process.env.CLIENT_URL || '')
-      .split(',')
-      .map((url) => url.trim())
-      .filter(Boolean)
-      .map((url) => new URL(url).origin);
     const isLocalDevelopmentOrigin = process.env.NODE_ENV !== 'production'
       && /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin || '');
 
-    callback(null, !origin || allowedOrigins.includes(origin) || isLocalDevelopmentOrigin);
+    callback(null, !origin || allowedOrigins.has(origin) || isLocalDevelopmentOrigin);
   },
   credentials: false,
   methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
@@ -92,10 +96,10 @@ app.use('/api/students', studentRoutes);
 app.use('/api/public', publicRoutes);
 app.use('/api/payments', paymentRoutes);
 app.use('/api/result-access', resultAccessRoutes);
-app.use('/api', lookupRoutes);
 app.use('/api/results', resultTokenRoutes);
 app.use('/api/results', resultRoutes);
 app.use('/api/parent', parentRoutes);
+app.use('/api', lookupRoutes);
 app.use(notFound);
 app.use(errorHandler);
 
