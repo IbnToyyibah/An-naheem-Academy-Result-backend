@@ -204,12 +204,33 @@ router.post('/upload-csv', uploadCsv.single('csvFile'), async (req, res, next) =
     for (const entry of entries) {
       const rowNum = entry.rowNumber;
 
+      if (!entry.studentName?.trim()) {
+        validationErrors.push(`Row ${rowNum}: Missing student full name.`);
+        continue;
+      }
+      if (!entry.className?.trim()) {
+        validationErrors.push(`Row ${rowNum}: Missing class.`);
+        continue;
+      }
+
       // 1. Resolve student
       const normAdm = normalizeAdmissionNumber(entry.admissionNumber);
       const studentDoc = studentMap.get(normAdm) || studentMap.get(entry.admissionNumber) || studentMap.get(entry.admissionNumber.toLowerCase());
 
       if (!studentDoc) {
         validationErrors.push(`Row ${rowNum}: Student with admission number "${entry.admissionNumber}" was not found.`);
+        continue;
+      }
+
+      const normalizeIdentity = (value) => String(value || '').trim().replace(/\\s+/g, ' ').toLocaleLowerCase();
+      const actualName = `${studentDoc.first_name || ''} ${studentDoc.last_name || ''}`.trim();
+      if (normalizeIdentity(entry.studentName) !== normalizeIdentity(actualName)) {
+        validationErrors.push(`Row ${rowNum}: Name "${entry.studentName}" does not match admission number "${studentDoc.admission_number}" (expected "${actualName}").`);
+        continue;
+      }
+      const actualClass = studentDoc.class_id?.class_name || '';
+      if (normalizeIdentity(entry.className) !== normalizeIdentity(actualClass)) {
+        validationErrors.push(`Row ${rowNum}: Class "${entry.className}" does not match ${studentDoc.admission_number} (expected "${actualClass}").`);
         continue;
       }
 

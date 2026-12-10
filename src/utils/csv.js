@@ -197,6 +197,7 @@ const FIELD_SYNONYMS = {
   student_name: [
     'student_name', 'name', 'full_name', 'student', 'studentname'
   ],
+  class_name: ['class', 'class_name', 'classname', 'grade', 'target_class', 'level'],
   subject: [
     'subject', 'subject_name', 'course', 'course_name', 'subjectname'
   ],
@@ -292,6 +293,14 @@ export function parseResultsFromCsv(csvText, fallbackMeta = {}) {
         errors.push(`Row ${rowNum}: Missing admission number`);
         continue;
       }
+      if (!record.student_name) {
+        errors.push(`Row ${rowNum}: Missing student full name`);
+        continue;
+      }
+      if (!record.class_name) {
+        errors.push(`Row ${rowNum}: Missing class`);
+        continue;
+      }
       if (!record.subject) {
         errors.push(`Row ${rowNum}: Missing subject for student ${record.admission_number}`);
         continue;
@@ -301,6 +310,7 @@ export function parseResultsFromCsv(csvText, fallbackMeta = {}) {
         rowNumber: rowNum,
         admissionNumber: record.admission_number,
         studentName: record.student_name || '',
+        className: record.class_name || '',
         subject: record.subject,
         firstCa: record.first_ca !== undefined && record.first_ca !== '' ? Number(record.first_ca) : 0,
         secondCa: record.second_ca !== undefined && record.second_ca !== '' ? Number(record.second_ca) : 0,
@@ -348,6 +358,7 @@ export function parseResultsFromCsv(csvText, fallbackMeta = {}) {
 
       let admissionNumber = '';
       let studentName = '';
+      let className = '';
       let attendance = null;
       let principalRemark = null;
 
@@ -355,12 +366,21 @@ export function parseResultsFromCsv(csvText, fallbackMeta = {}) {
         const field = columnIndexToField[colIndex];
         if (field === 'admission_number') admissionNumber = cellValue.trim();
         if (field === 'student_name') studentName = cellValue.trim();
+        if (field === 'class_name') className = cellValue.trim();
         if (field === 'attendance' && cellValue.trim() !== '') attendance = Number(cellValue.trim());
         if (field === 'principal_remark') principalRemark = cellValue.trim();
       });
 
       if (!admissionNumber) {
         errors.push(`Row ${rowNum}: Missing admission number`);
+        continue;
+      }
+      if (!studentName) {
+        errors.push(`Row ${rowNum}: Missing student full name`);
+        continue;
+      }
+      if (!className) {
+        errors.push(`Row ${rowNum}: Missing class`);
         continue;
       }
 
@@ -383,6 +403,7 @@ export function parseResultsFromCsv(csvText, fallbackMeta = {}) {
           rowNumber: rowNum,
           admissionNumber,
           studentName,
+          className,
           subject: subjectName,
           firstCa: scores.firstCa,
           secondCa: scores.secondCa,

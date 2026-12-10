@@ -141,6 +141,11 @@ const paymentSettingsSchema = new mongoose.Schema({
   toJSON: { virtuals: true },
   toObject: { virtuals: true }
 });
+
+const nextTermSettingSchema = new mongoose.Schema({
+  key: { type: String, default: 'next_term_start', unique: true },
+  value: { type: String, default: '' }
+}, lookupOptions);
 idVirtual(paymentSettingsSchema);
 
 const resultAvailabilitySchema = new mongoose.Schema({
@@ -315,6 +320,7 @@ export const Term = mongoose.model('Term', termSchema);
 export const Result = mongoose.model('Result', resultSchema);
 export const ActivityLog = mongoose.model('ActivityLog', activityLogSchema);
 export const PaymentSettings = mongoose.model('PaymentSettings', paymentSettingsSchema);
+export const NextTermSetting = mongoose.model('NextTermSetting', nextTermSettingSchema);
 export const ResultAvailability = mongoose.model('ResultAvailability', resultAvailabilitySchema);
 export const Payment = mongoose.model('Payment', paymentSchema);
 export const ResultAccessToken = mongoose.model('ResultAccessToken', resultAccessTokenSchema);

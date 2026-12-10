@@ -309,7 +309,7 @@ router.put('/:id', uploadPassport.single('passport'), async (req, res, next) => 
       first_name: body.first_name,
       last_name: body.last_name,
       gender: body.gender,
-      date_of_birth: body.date_of_birth || null,
+      date_of_birth: body.date_of_birth !== undefined ? (body.date_of_birth || null) : existing.date_of_birth,
       class_id: body.class_id,
       passport_path: nextPassport
     });

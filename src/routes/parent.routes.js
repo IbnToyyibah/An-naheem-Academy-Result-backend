@@ -3,6 +3,7 @@ import mongoose from 'mongoose';
 import {
   AccessCode,
   ClassAccessCode,
+  NextTermSetting,
   Payment,
   Result,
   ResultAvailability,
@@ -37,13 +38,14 @@ router.get('/lookups', async (req, res, next) => {
       .sort({ updated_at: -1, created_at: -1 })
       .populate('session_id')
       .populate('term_id');
-    const [sessions, terms, subjects, student, availabilities, settings] = await Promise.all([
+    const [sessions, terms, subjects, student, availabilities, settings, nextTermSetting] = await Promise.all([
       Session.find().sort({ session_name: -1 }),
       Term.find().sort({ is_current: -1, term_name: 1 }),
       Subject.find(),
       Student.findById(req.user.studentId).populate('class_id'),
       ResultAvailability.find(),
-      getEffectiveSettings()
+      getEffectiveSettings(),
+      NextTermSetting.findOne({ key: 'next_term_start' })
     ]);
 
     const subjectOrder = [
@@ -89,7 +91,7 @@ router.get('/lookups', async (req, res, next) => {
         currency: settings.currency || 'NGN',
         transfer: getMoniepointTransferDetails()
       },
-      nextTermStart: 'SEPTEMBER 21ST, 2026'
+      nextTermStart: nextTermSetting?.value || ''
     });
   } catch (error) {
     next(error);
@@ -98,7 +100,10 @@ router.get('/lookups', async (req, res, next) => {
 
 router.get('/profile', async (req, res, next) => {
   try {
-    const profile = await Student.findById(req.user.studentId).populate('class_id').populate('parent_id');
+    const [profile, nextTermSetting] = await Promise.all([
+      Student.findById(req.user.studentId).populate('class_id').populate('parent_id'),
+      NextTermSetting.findOne({ key: 'next_term_start' })
+    ]);
     if (!profile) {
       return res.status(404).json({ message: 'Student profile not found for this parent account' });
     }
@@ -111,7 +116,7 @@ router.get('/profile', async (req, res, next) => {
       parent_phone: profile?.parent_id?.phone,
       parent_email: profile?.parent_id?.email,
       date_of_birth: row.date_of_birth ? new Date(row.date_of_birth).toISOString().slice(0, 10) : row.date_of_birth,
-      nextTermStart: 'SEPTEMBER 21ST, 2026'
+      nextTermStart: nextTermSetting?.value || ''
     });
   } catch (error) {
     next(error);

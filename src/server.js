@@ -27,6 +27,8 @@ dotenv.config({ path: path.join(__dirname, '..', '.env') });
 
 const allowedOrigins = new Set([
   'https://annaheem-academy-results.vercel.app',
+  'https://an-naheemacademy.vercel.app',
+  'https://an-naheem-academy-result-seven.vercel.app',
   ...String(process.env.CLIENT_URL || '')
     .split(',')
     .map((url) => url.trim())

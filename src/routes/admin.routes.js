@@ -1,12 +1,32 @@
 import mongoose from 'mongoose';
 import { Router } from 'express';
 import { authenticate, requireRole } from '../middleware/auth.js';
-import { ActivityLog, Class, Parent, Result, serializeMany, Session, Student, Subject, Term } from '../config/db.js';
+import { ActivityLog, Class, NextTermSetting, Parent, Result, serializeMany, Session, Student, Subject, Term } from '../config/db.js';
 import { buildStudentResultSheet } from '../utils/resultSheet.js';
 import { isAdminResultAccessCodeConfigured, matchesAdminResultAccessCode } from '../utils/secrets.js';
 
 const router = Router();
 router.use(authenticate, requireRole('admin'));
+
+router.get('/next-term-start', async (_req, res, next) => {
+  try {
+    const setting = await NextTermSetting.findOne({ key: 'next_term_start' });
+    res.json({ nextTermStart: setting?.value || '' });
+  } catch (error) { next(error); }
+});
+
+router.put('/next-term-start', async (req, res, next) => {
+  try {
+    const value = String(req.body?.nextTermStart || '').trim();
+    if (value && !/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+      return res.status(400).json({ message: 'Enter a valid date.' });
+    }
+    const setting = await NextTermSetting.findOneAndUpdate(
+      { key: 'next_term_start' }, { $set: { value } }, { upsert: true, new: true, setDefaultsOnInsert: true }
+    );
+    res.json({ nextTermStart: setting.value });
+  } catch (error) { next(error); }
+});
 
 router.get('/dashboard', async (_req, res, next) => {
   try {

@@ -1,5 +1,5 @@
 import mongoose from 'mongoose';
-import { Result, Subject, serialize, serializeMany } from '../config/db.js';
+import { NextTermSetting, Result, Subject, serialize, serializeMany } from '../config/db.js';
 import { calculateStudentPosition } from './grading.js';
 import { subjectSupportsClass } from './subject-level.js';
 
@@ -48,6 +48,7 @@ export async function buildStudentResultSheet({ student, sessionId, termId }) {
   const averageScore = rows.length ? Number((totalScore / rows.length).toFixed(2)) : 0;
   const position = await calculateStudentPosition(sessionId, termId, studentId);
   const subjects = await getOrderedSubjectsForClass(student.class_id?.class_name);
+  const nextTermSetting = await NextTermSetting.findOne({ key: 'next_term_start' });
 
   return {
     results: rows,
@@ -59,6 +60,6 @@ export async function buildStudentResultSheet({ student, sessionId, termId }) {
       attendance: rows[0]?.attendance ?? null,
       principalRemark: rows[0]?.principal_remark ?? null
     },
-    nextTermStart: 'SEPTEMBER 21ST, 2026'
+    nextTermStart: nextTermSetting?.value || ''
   };
 }
