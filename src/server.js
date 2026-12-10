@@ -18,6 +18,7 @@ import resultTokenRoutes from './routes/resultToken.routes.js';
 import paymentAdminRoutes from './routes/paymentAdmin.routes.js';
 import { errorHandler, notFound } from './middleware/errors.js';
 import { connectDb, getDbConnectionError, isDbConnected } from './config/db.js';
+import { normalizeClientOrigin } from './utils/clientOrigin.js';
 
 const app = express();
 const __filename = fileURLToPath(import.meta.url);
@@ -33,7 +34,7 @@ const allowedOrigins = new Set([
     .split(',')
     .map((url) => url.trim())
     .filter(Boolean)
-    .map((url) => new URL(url).origin)
+    .map(normalizeClientOrigin)
 ]);
 
 app.use(cors({
