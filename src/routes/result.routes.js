@@ -3,62 +3,13 @@ import { Result, serialize, Student, Subject, Session, Term, Class } from '../co
 import { computeClassPositions } from '../utils/ranking.js';
 import mongoose from 'mongoose';
 import { authenticate, requireRole } from '../middleware/auth.js';
-import { uploadCsv } from '../middleware/upload.js';
 import { normalizeScore } from '../utils/grading.js';
 import { logActivity } from '../utils/activity.js';
-import { normalizeAdmissionNumber } from '../utils/admission.js';
 import { subjectSupportsClass } from '../utils/subject-level.js';
-import { parseResultsFromCsv, generateCsvTemplate } from '../utils/csv.js';
+import { generateCsvTemplate } from '../utils/csv.js';
 
 const router = Router();
 router.use(authenticate, requireRole('admin'));
-
-const SUBJECT_ALIASES = {
-  'math': 'mathematics',
-  'maths': 'mathematics',
-  'mathematics': 'mathematics',
-  'english': 'english language',
-  'english language': 'english language',
-  'intermediate science': 'intermediate science',
-  'basic science': 'intermediate science',
-  'science': 'intermediate science',
-  'social studies': 'social and citizenship education',
-  'social and citizenship education': 'social and citizenship education',
-  'social and citizenship': 'social and citizenship education',
-  'civic education': 'social and citizenship education',
-  'civic': 'social and citizenship education',
-  'agric': 'agricultural science',
-  'agriculture': 'agricultural science',
-  'agricultural science': 'agricultural science',
-  'home economics': 'home economics',
-  'home econs': 'home economics',
-  'home econ': 'home economics',
-  'business studies': 'business studies',
-  'business': 'business studies',
-  'physical and health education': 'physical and health education',
-  'phe': 'physical and health education',
-  'p.h.e': 'physical and health education',
-  'p.h.e.': 'physical and health education',
-  'digital technology': 'digital technology',
-  'computer': 'digital technology',
-  'computer studies': 'digital technology',
-  'ict': 'digital technology',
-  'digital tech': 'digital technology',
-  'islamic religious studies': 'islamic religious studies',
-  'irs': 'islamic religious studies',
-  'i.r.s': 'islamic religious studies',
-  'islamic studies': 'islamic religious studies',
-  'nigerian history': 'nigerian history',
-  'history': 'nigerian history',
-  'yoruba': 'yoruba',
-  'cultural and creative arts': 'cultural and creative arts',
-  'cca': 'cultural and creative arts',
-  'c.c.a': 'cultural and creative arts',
-  'creative arts': 'cultural and creative arts',
-  'fine art': 'cultural and creative arts',
-  'arabic language': 'arabic language',
-  'arabic': 'arabic language'
-};
 
 // -------------------------------------------------------------
 // Download CSV Template (blank or pre-filled with real students)
@@ -98,311 +49,6 @@ router.get('/csv-template', async (req, res, next) => {
     res.send(csvContent);
   } catch (error) {
     next(error);
-  }
-});
-
-// -------------------------------------------------------------
-// Bulk Upload Results via CSV File
-// -------------------------------------------------------------
-router.post('/upload-csv', uploadCsv.single('csvFile'), async (req, res, next) => {
-  const session = await mongoose.startSession();
-  session.startTransaction();
-
-  try {
-    let rawCsv = '';
-    if (req.file && req.file.buffer) {
-      rawCsv = req.file.buffer.toString('utf8');
-    } else if (req.body && req.body.csvText) {
-      rawCsv = req.body.csvText;
-    }
-
-    if (!rawCsv || !rawCsv.trim()) {
-      return res.status(400).json({ message: 'No CSV file or CSV text was uploaded' });
-    }
-
-    // Determine target session and term
-    let targetSessionId = req.body.sessionId || req.query.sessionId;
-    let targetTermId = req.body.termId || req.query.termId;
-
-    let targetSession = null;
-    let targetTerm = null;
-
-    if (targetSessionId && mongoose.Types.ObjectId.isValid(targetSessionId)) {
-      targetSession = await Session.findById(targetSessionId);
-    }
-    if (!targetSession) {
-      targetSession = await Session.findOne({ is_current: true }) || await Session.findOne();
-      targetSessionId = targetSession?._id?.toString();
-    }
-
-    if (targetTermId && mongoose.Types.ObjectId.isValid(targetTermId)) {
-      targetTerm = await Term.findById(targetTermId);
-    }
-    if (!targetTerm) {
-      targetTerm = await Term.findOne({ is_current: true }) || await Term.findOne();
-      targetTermId = targetTerm?._id?.toString();
-    }
-
-    if (!targetSessionId || !targetTermId) {
-      return res.status(400).json({ message: 'Active academic session and term could not be determined' });
-    }
-
-    // Parse CSV
-    const { entries, errors: parseErrors } = parseResultsFromCsv(rawCsv, {
-      sessionId: targetSessionId,
-      termId: targetTermId,
-      sessionName: targetSession?.session_name,
-      termName: targetTerm?.term_name
-    });
-
-    if (parseErrors.length && !entries.length) {
-      return res.status(400).json({
-        message: 'CSV parsing failed',
-        errors: parseErrors
-      });
-    }
-
-    if (!entries.length) {
-      return res.status(400).json({ message: 'No valid result rows found in the CSV file' });
-    }
-
-    // Load all students and subjects to build in-memory maps
-    const [allStudents, allSubjects, allSessions, allTerms] = await Promise.all([
-      Student.find().populate('class_id'),
-      Subject.find(),
-      Session.find(),
-      Term.find()
-    ]);
-
-    // Student mapping: by canonical admission number, raw admission number, and ID
-    const studentMap = new Map();
-    allStudents.forEach((st) => {
-      studentMap.set(st.admission_number, st);
-      studentMap.set(normalizeAdmissionNumber(st.admission_number), st);
-      studentMap.set(st.admission_number.toLowerCase(), st);
-      studentMap.set(st.id || st._id.toString(), st);
-    });
-
-    // Subject mapping: by lowercase name and aliases
-    const subjectMap = new Map();
-    allSubjects.forEach((sub) => {
-      subjectMap.set(sub.subject_name.toLowerCase().trim(), sub);
-    });
-
-    // Session and Term maps for optional per-row overrides
-    const sessionNameMap = new Map();
-    allSessions.forEach((s) => sessionNameMap.set(s.session_name.toLowerCase().trim(), s));
-
-    const termNameMap = new Map();
-    allTerms.forEach((t) => termNameMap.set(t.term_name.toLowerCase().trim(), t));
-
-    // Validate each row
-    const validationErrors = [...parseErrors];
-    const validOperations = [];
-    const studentMetadata = new Map(); // studentId -> { attendance, principalRemark, studentDoc }
-
-    for (const entry of entries) {
-      const rowNum = entry.rowNumber;
-
-      if (!entry.studentName?.trim()) {
-        validationErrors.push(`Row ${rowNum}: Missing student full name.`);
-        continue;
-      }
-      if (!entry.className?.trim()) {
-        validationErrors.push(`Row ${rowNum}: Missing class.`);
-        continue;
-      }
-
-      // 1. Resolve student
-      const normAdm = normalizeAdmissionNumber(entry.admissionNumber);
-      const studentDoc = studentMap.get(normAdm) || studentMap.get(entry.admissionNumber) || studentMap.get(entry.admissionNumber.toLowerCase());
-
-      if (!studentDoc) {
-        validationErrors.push(`Row ${rowNum}: Student with admission number "${entry.admissionNumber}" was not found.`);
-        continue;
-      }
-
-      const normalizeIdentity = (value) => String(value || '').trim().replace(/\s+/g, ' ').toLocaleLowerCase();
-      const actualName = `${studentDoc.first_name || ''} ${studentDoc.last_name || ''}`.trim();
-      if (normalizeIdentity(entry.studentName) !== normalizeIdentity(actualName)) {
-        validationErrors.push(`Row ${rowNum}: Name "${entry.studentName}" does not match admission number "${studentDoc.admission_number}" (expected "${actualName}").`);
-        continue;
-      }
-      const actualClass = studentDoc.class_id?.class_name || '';
-      if (normalizeIdentity(entry.className) !== normalizeIdentity(actualClass)) {
-        validationErrors.push(`Row ${rowNum}: Class "${entry.className}" does not match ${studentDoc.admission_number} (expected "${actualClass}").`);
-        continue;
-      }
-
-      // 2. Resolve subject
-      const cleanSubName = String(entry.subject || '').toLowerCase().trim();
-      let matchedSubject = subjectMap.get(cleanSubName);
-      if (!matchedSubject && SUBJECT_ALIASES[cleanSubName]) {
-        matchedSubject = subjectMap.get(SUBJECT_ALIASES[cleanSubName]);
-      }
-      if (!matchedSubject) {
-        // Fallback partial match
-        for (const [sName, sDoc] of subjectMap.entries()) {
-          if (cleanSubName.includes(sName) || sName.includes(cleanSubName)) {
-            matchedSubject = sDoc;
-            break;
-          }
-        }
-      }
-
-      if (!matchedSubject) {
-        const applicableSubjects = allSubjects
-          .filter((subject) => subjectSupportsClass(subject, studentDoc.class_id?.class_name))
-          .map((subject) => subject.subject_name);
-        validationErrors.push(`Row ${rowNum}: Subject "${entry.subject}" was not recognized. Available subjects for ${studentDoc.class_id?.class_name || 'this class'}: ${applicableSubjects.join(', ')}.`);
-        continue;
-      }
-      if (!subjectSupportsClass(matchedSubject, studentDoc.class_id?.class_name)) {
-        validationErrors.push(`Row ${rowNum}: Subject "${matchedSubject.subject_name}" is not assigned to ${studentDoc.class_id?.class_name || 'this class'}.`);
-        continue;
-      }
-
-      // 3. Resolve session & term
-      let entrySessionId = targetSessionId;
-      if (entry.session && sessionNameMap.has(entry.session.toLowerCase().trim())) {
-        entrySessionId = sessionNameMap.get(entry.session.toLowerCase().trim())._id.toString();
-      }
-
-      let entryTermId = targetTermId;
-      if (entry.term && termNameMap.has(entry.term.toLowerCase().trim())) {
-        entryTermId = termNameMap.get(entry.term.toLowerCase().trim())._id.toString();
-      }
-
-      // 4. Validate and calculate scores
-      let calculated;
-      try {
-        calculated = normalizeScore({
-          firstCa: entry.firstCa,
-          secondCa: entry.secondCa,
-          exam: entry.exam
-        });
-      } catch (scoreErr) {
-        validationErrors.push(`Row ${rowNum} (${entry.admissionNumber} - ${matchedSubject.subject_name}): ${scoreErr.message}`);
-        continue;
-      }
-
-      // Attendance validation
-      let attendanceVal = null;
-      if (entry.attendance !== null && entry.attendance !== undefined && entry.attendance !== '') {
-        const attNum = Number(entry.attendance);
-        if (isNaN(attNum) || attNum < 0) {
-          validationErrors.push(`Row ${rowNum}: Invalid attendance value "${entry.attendance}". Must be a non-negative number.`);
-          continue;
-        }
-        attendanceVal = attNum;
-      }
-
-      const remarkVal = entry.principalRemark ? String(entry.principalRemark).trim() : null;
-
-      // Track student metadata (attendance & remark)
-      const stIdKey = studentDoc._id.toString();
-      if (!studentMetadata.has(stIdKey)) {
-        studentMetadata.set(stIdKey, {
-          studentDoc,
-          sessionId: entrySessionId,
-          termId: entryTermId,
-          attendance: attendanceVal,
-          principalRemark: remarkVal
-        });
-      } else {
-        const meta = studentMetadata.get(stIdKey);
-        if (attendanceVal !== null) meta.attendance = attendanceVal;
-        if (remarkVal !== null) meta.principalRemark = remarkVal;
-      }
-
-      validOperations.push({
-        updateOne: {
-          filter: {
-            student_id: studentDoc._id,
-            subject_id: matchedSubject._id,
-            session_id: new mongoose.Types.ObjectId(entrySessionId),
-            term_id: new mongoose.Types.ObjectId(entryTermId)
-          },
-          update: {
-            $set: {
-              first_ca: calculated.firstCa,
-              second_ca: calculated.secondCa,
-              exam: calculated.exam,
-              total: calculated.total,
-              grade: calculated.grade,
-              remark: calculated.remark,
-              ...(attendanceVal !== null ? { attendance: attendanceVal } : {}),
-              ...(remarkVal !== null ? { principal_remark: remarkVal } : {})
-            }
-          },
-          upsert: true
-        }
-      });
-    }
-
-    // If validation errors exist, stop and return them so the user knows what to fix
-    if (validationErrors.length > 0) {
-      await session.abortTransaction();
-      return res.status(400).json({
-        message: `Validation failed for ${validationErrors.length} row(s) in the CSV`,
-        errors: validationErrors.slice(0, 50), // return first 50 errors
-        totalErrors: validationErrors.length,
-        parsedRowsCount: entries.length
-      });
-    }
-
-    if (!validOperations.length) {
-      await session.abortTransaction();
-      return res.status(400).json({ message: 'No valid result entries could be processed' });
-    }
-
-    // Execute bulk writes
-    await Result.bulkWrite(validOperations, { session });
-
-    // Ensure student-wide attendance and principal_remark are applied across all rows for that session & term
-    for (const [stIdKey, meta] of studentMetadata.entries()) {
-      const metaUpdates = {};
-      if (meta.attendance !== null && meta.attendance !== undefined) metaUpdates.attendance = meta.attendance;
-      if (meta.principalRemark !== null && meta.principalRemark !== undefined) metaUpdates.principal_remark = meta.principalRemark;
-
-      if (Object.keys(metaUpdates).length > 0) {
-        await Result.updateMany(
-          {
-            student_id: new mongoose.Types.ObjectId(stIdKey),
-            session_id: new mongoose.Types.ObjectId(meta.sessionId),
-            term_id: new mongoose.Types.ObjectId(meta.termId)
-          },
-          { $set: metaUpdates },
-          { session }
-        );
-      }
-    }
-
-    const uniqueStudentsCount = studentMetadata.size;
-    const studentList = Array.from(studentMetadata.values()).map((m) => ({
-      id: m.studentDoc.id || m.studentDoc._id.toString(),
-      admissionNumber: m.studentDoc.admission_number,
-      name: `${m.studentDoc.first_name} ${m.studentDoc.last_name}`,
-      className: m.studentDoc.class_id?.class_name || ''
-    }));
-
-    await logActivity('Admin', `Uploaded CSV results for ${uniqueStudentsCount} student(s) across ${validOperations.length} subject record(s)`);
-    await session.commitTransaction();
-
-    res.json({
-      success: true,
-      message: `Successfully uploaded results for ${uniqueStudentsCount} individual student(s) (${validOperations.length} subject entries)`,
-      studentsCount: uniqueStudentsCount,
-      resultsCount: validOperations.length,
-      sessionName: targetSession?.session_name,
-      termName: targetTerm?.term_name,
-      students: studentList
-    });
-  } catch (error) {
-    await session.abortTransaction();
-    next(error);
-  } finally {
-    session.endSession();
   }
 });
 
@@ -484,9 +130,9 @@ router.post('/bulk', async (req, res, next) => {
           },
           update: {
             $set: {
-              first_ca: calculated.firstCa,
-              second_ca: calculated.secondCa,
-              exam: calculated.exam,
+              first_ca: String(score.firstCa ?? calculated.firstCa),
+              second_ca: String(score.secondCa ?? calculated.secondCa),
+              exam: String(score.exam ?? calculated.exam),
               total: calculated.total,
               grade: calculated.grade,
               remark: calculated.remark,
@@ -586,9 +232,9 @@ router.put('/student/:studentId', async (req, res, next) => {
           },
           update: {
             $set: {
-              first_ca: calculated.firstCa,
-              second_ca: calculated.secondCa,
-              exam: calculated.exam,
+              first_ca: String(score.firstCa ?? calculated.firstCa),
+              second_ca: String(score.secondCa ?? calculated.secondCa),
+              exam: String(score.exam ?? calculated.exam),
               total: calculated.total,
               grade: calculated.grade,
               remark: calculated.remark,

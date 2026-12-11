@@ -104,21 +104,59 @@ const resultSchema = new mongoose.Schema({
   subject_id: { type: mongoose.Schema.Types.ObjectId, ref: 'Subject', required: true },
   session_id: { type: mongoose.Schema.Types.ObjectId, ref: 'Session', required: true },
   term_id: { type: mongoose.Schema.Types.ObjectId, ref: 'Term', required: true },
-  first_ca: { type: Number, default: 0 },
-  second_ca: { type: Number, default: 0 },
-  exam: { type: Number, default: 0 },
+  first_ca: { type: String, default: '0' },
+  second_ca: { type: String, default: '0' },
+  exam: { type: String, default: '0' },
   total: { type: Number, default: 0 },
   grade: { type: String, required: true },
   remark: { type: String, required: true },
   attendance: { type: Number, default: null },
-  principal_remark: { type: String, default: null }
+  principal_remark: { type: String, default: null },
+  class_id: { type: mongoose.Schema.Types.ObjectId, ref: 'Class', default: null },
+  admission_number: { type: String, default: '' },
+  student_name: { type: String, default: '' },
+  class_name: { type: String, default: '' },
+  subject_name: { type: String, default: '' },
+  academic_session: { type: String, default: '' },
+  term_name: { type: String, default: '' },
+  uploaded_by: { type: String, default: null },
+  upload_batch_id: { type: String, default: null, index: true }
 }, {
   timestamps: { createdAt: 'created_at', updatedAt: 'updated_at' },
   toJSON: { virtuals: true },
   toObject: { virtuals: true }
 });
 resultSchema.index({ student_id: 1, subject_id: 1, session_id: 1, term_id: 1 }, { unique: true });
+resultSchema.index({ class_id: 1, subject_id: 1, session_id: 1, term_id: 1 });
 idVirtual(resultSchema);
+
+const resultUploadBatchSchema = new mongoose.Schema({
+  batch_id: { type: String, required: true, unique: true },
+  file_name: { type: String, required: true },
+  class_name: { type: String, default: '' },
+  session_id: { type: mongoose.Schema.Types.ObjectId, ref: 'Session', required: true },
+  term_id: { type: mongoose.Schema.Types.ObjectId, ref: 'Term', required: true },
+  academic_session: { type: String, required: true },
+  term_name: { type: String, required: true },
+  uploaded_by: { type: String, required: true },
+  status: { type: String, enum: ['uploaded', 'partial', 'rejected', 'rolled_back'], required: true },
+  record_count: { type: Number, default: 0, min: 0 },
+  uploaded_count: { type: Number, default: 0, min: 0 },
+  rejected_count: { type: Number, default: 0, min: 0 },
+  duplicate_count: { type: Number, default: 0, min: 0 },
+  source_csv: { type: String, required: true },
+  validation_report: { type: [mongoose.Schema.Types.Mixed], default: [] },
+  imported_records: { type: [mongoose.Schema.Types.Mixed], default: [] },
+  result_changes: { type: [mongoose.Schema.Types.Mixed], default: [] },
+  rolled_back_at: { type: Date, default: null },
+  rolled_back_by: { type: String, default: null }
+}, {
+  timestamps: { createdAt: 'created_at', updatedAt: 'updated_at' },
+  toJSON: { virtuals: true },
+  toObject: { virtuals: true }
+});
+resultUploadBatchSchema.index({ created_at: -1 });
+idVirtual(resultUploadBatchSchema);
 
 const activityLogSchema = new mongoose.Schema({
   actor: { type: String, required: true },
@@ -318,6 +356,7 @@ export const Subject = mongoose.model('Subject', subjectSchema);
 export const Session = mongoose.model('Session', sessionSchema);
 export const Term = mongoose.model('Term', termSchema);
 export const Result = mongoose.model('Result', resultSchema);
+export const ResultUploadBatch = mongoose.model('ResultUploadBatch', resultUploadBatchSchema);
 export const ActivityLog = mongoose.model('ActivityLog', activityLogSchema);
 export const PaymentSettings = mongoose.model('PaymentSettings', paymentSettingsSchema);
 export const NextTermSetting = mongoose.model('NextTermSetting', nextTermSettingSchema);

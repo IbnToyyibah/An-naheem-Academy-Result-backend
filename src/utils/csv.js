@@ -9,7 +9,7 @@ import { subjectSupportsClass } from './subject-level.js';
 /**
  * Parses raw CSV string or Buffer into array of string arrays.
  */
-export function parseCsvText(rawText) {
+export function parseCsvText(rawText, { preserveWhitespace = false } = {}) {
   if (!rawText) return [];
 
   // Strip BOM if present
@@ -50,14 +50,14 @@ export function parseCsvText(rawText) {
         insideQuote = !insideQuote;
       }
     } else if (char === delimiter && !insideQuote) {
-      currentRow.push(currentCell.trim());
+      currentRow.push(preserveWhitespace ? currentCell : currentCell.trim());
       currentCell = '';
     } else if ((char === '\r' || char === '\n') && !insideQuote) {
       // Handle CRLF or LF
       if (char === '\r' && nextChar === '\n') {
         i++;
       }
-      currentRow.push(currentCell.trim());
+      currentRow.push(preserveWhitespace ? currentCell : currentCell.trim());
       currentCell = '';
 
       // Ignore empty trailing rows
@@ -72,7 +72,7 @@ export function parseCsvText(rawText) {
 
   // Final cell and row if file did not end with newline
   if (currentCell.length > 0 || currentRow.length > 0) {
-    currentRow.push(currentCell.trim());
+    currentRow.push(preserveWhitespace ? currentCell : currentCell.trim());
     if (currentRow.some((cell) => cell.length > 0)) {
       rows.push(currentRow);
     }
@@ -239,185 +239,127 @@ function matchKnownField(headerKey) {
  * Supports both row-by-row format and wide table format.
  */
 export function parseResultsFromCsv(csvText, fallbackMeta = {}) {
-  const rows = parseCsvText(csvText);
+  const rows = parseCsvText(csvText, { preserveWhitespace: true });
   if (!rows.length) {
-    throw new Error('CSV file is empty');
+    return { entries: [], errors: ['CSV file is empty'], headers: [] };
   }
 
   const rawHeaders = rows[0];
   const headerKeys = rawHeaders.map(normalizeHeaderKey);
-
-  // Map column index to recognized field
-  const columnIndexToField = {};
-  headerKeys.forEach((key, index) => {
-    const matched = matchKnownField(key);
-    if (matched) {
-      columnIndexToField[index] = matched;
-    }
-  });
-
-  // Check if this is a standard row-by-row format (contains a 'subject' column)
-  const hasSubjectCol = Object.values(columnIndexToField).includes('subject');
-
-  const parsedEntries = [];
   const errors = [];
+  const mappedFields = headerKeys.map(matchKnownField);
+  const fieldIndexes = new Map();
+  mappedFields.forEach((field, index) => {
+    if (!field) return;
+    if (!fieldIndexes.has(field)) fieldIndexes.set(field, []);
+    fieldIndexes.get(field).push(index);
+  });
+  for (const [field, indexes] of fieldIndexes) {
+    if (indexes.length > 1) {
+      errors.push(`Duplicate "${field}" columns detected in headers: ${rawHeaders.join(', ')}`);
+    }
+  }
 
-  if (hasSubjectCol) {
-    // -------------------------------------------------------------
-    // ROW-BY-ROW FORMAT
-    // Each row represents a score for one student and one subject
-    // -------------------------------------------------------------
-    for (let r = 1; r < rows.length; r++) {
-      const row = rows[r];
-      const rowNum = r + 1; // 1-indexed for user display
+  const firstIndex = (field) => fieldIndexes.get(field)?.[0];
+  const hasSubjectColumn = firstIndex('subject') !== undefined;
+  const dataRows = rows.slice(1).map((cells, index) => ({ cells, rowNumber: index + 2 }))
+    .filter(({ cells }) => cells.some((cell) => String(cell).trim().length > 0));
+  const entries = [];
+  if (!dataRows.length) errors.push('CSV contains no result rows');
 
-      // skip empty rows
-      if (!row || !row.some((cell) => String(cell).trim().length > 0)) continue;
+  if (hasSubjectColumn) {
+    const requiredFields = ['admission_number', 'student_name', 'class_name', 'subject', 'first_ca', 'second_ca', 'exam'];
+    const missingFields = requiredFields.filter((field) => firstIndex(field) === undefined);
+    missingFields.forEach((field) => errors.push(`Missing required "${field}" column. Detected headers: ${rawHeaders.join(', ')}`));
 
-      const record = {
-        rowNumber: rowNum,
-        sessionId: fallbackMeta.sessionId || null,
-        termId: fallbackMeta.termId || null,
-        sessionName: fallbackMeta.sessionName || null,
-        termName: fallbackMeta.termName || null
+    for (const { cells, rowNumber } of dataRows) {
+      const read = (field) => {
+        const index = firstIndex(field);
+        return index === undefined ? '' : (cells[index] ?? '');
       };
-
-      row.forEach((cellValue, colIndex) => {
-        const field = columnIndexToField[colIndex];
-        if (field) {
-          record[field] = cellValue.trim();
-        }
-      });
-
-      if (!record.admission_number) {
-        errors.push(`Row ${rowNum}: Missing admission number`);
-        continue;
-      }
-      if (!record.student_name) {
-        errors.push(`Row ${rowNum}: Missing student full name`);
-        continue;
-      }
-      if (!record.class_name) {
-        errors.push(`Row ${rowNum}: Missing class`);
-        continue;
-      }
-      if (!record.subject) {
-        errors.push(`Row ${rowNum}: Missing subject for student ${record.admission_number}`);
-        continue;
-      }
-
-      parsedEntries.push({
-        rowNumber: rowNum,
-        admissionNumber: record.admission_number,
-        studentName: record.student_name || '',
-        className: record.class_name || '',
-        subject: record.subject,
-        firstCa: record.first_ca !== undefined && record.first_ca !== '' ? Number(record.first_ca) : 0,
-        secondCa: record.second_ca !== undefined && record.second_ca !== '' ? Number(record.second_ca) : 0,
-        exam: record.exam !== undefined && record.exam !== '' ? Number(record.exam) : 0,
-        attendance: record.attendance !== undefined && record.attendance !== '' ? Number(record.attendance) : null,
-        principalRemark: record.principal_remark || null,
-        session: record.session || record.sessionName || null,
-        term: record.term || record.termName || null
+      entries.push({
+        rowNumber,
+        admissionNumber: read('admission_number'),
+        studentName: read('student_name'),
+        className: read('class_name'),
+        subject: read('subject'),
+        firstCa: read('first_ca'),
+        secondCa: read('second_ca'),
+        exam: read('exam'),
+        attendance: read('attendance'),
+        principalRemark: read('principal_remark'),
+        session: read('session') || fallbackMeta.sessionName || '',
+        term: read('term') || fallbackMeta.termName || '',
+        missingScoreColumns: ['first_ca', 'second_ca', 'exam'].filter((field) => firstIndex(field) === undefined),
+        sourceRow: cells
       });
     }
   } else {
-    // -------------------------------------------------------------
-    // WIDE FORMAT (Multiple subjects per student row)
-    // Headers might look like: Mathematics_1stCA, Mathematics_Exam, etc.
-    // -------------------------------------------------------------
     const subjectColumnRegex = /^(.+?)_(?:1st_?ca|first_?ca|ca_?1|2nd_?ca|second_?ca|ca_?2|exam|examination)$/i;
     const wideSubjectColumns = [];
-
     headerKeys.forEach((key, index) => {
       const match = key.match(subjectColumnRegex);
-      if (match) {
-        const rawSubject = match[1].replace(/_/g, ' ').trim();
-        let scoreType = 'exam';
-        if (/1st|first|ca_?1/i.test(key)) scoreType = 'first_ca';
-        else if (/2nd|second|ca_?2/i.test(key)) scoreType = 'second_ca';
-
-        wideSubjectColumns.push({
-          index,
-          subjectName: rawSubject,
-          scoreType
-        });
-      }
+      if (!match) return;
+      const rawHeader = rawHeaders[index];
+      const rawSubject = rawHeader.replace(/[\s_-]*(?:1st\s*_?\s*ca|first\s*_?\s*ca|ca_?\s*1|2nd\s*_?\s*ca|second\s*_?\s*ca|ca_?\s*2|examination|exam)$/i, '');
+      let scoreType = 'exam';
+      if (/1st|first|ca_?1/i.test(key)) scoreType = 'first_ca';
+      else if (/2nd|second|ca_?2/i.test(key)) scoreType = 'second_ca';
+      wideSubjectColumns.push({ index, subjectName: rawSubject, scoreType });
     });
 
     if (!wideSubjectColumns.length) {
-      throw new Error(
-        `Could not detect result subject columns. Use row format headers admission_number, student_name, class, subject, first_ca, second_ca, exam, or wide headers such as Mathematics_1st_CA and Mathematics_Exam. Detected headers: ${rawHeaders.join(', ')}`
-      );
-    }
-
-    for (let r = 1; r < rows.length; r++) {
-      const row = rows[r];
-      const rowNum = r + 1;
-      if (!row || !row.some((cell) => String(cell).trim().length > 0)) continue;
-
-      let admissionNumber = '';
-      let studentName = '';
-      let className = '';
-      let attendance = null;
-      let principalRemark = null;
-
-      row.forEach((cellValue, colIndex) => {
-        const field = columnIndexToField[colIndex];
-        if (field === 'admission_number') admissionNumber = cellValue.trim();
-        if (field === 'student_name') studentName = cellValue.trim();
-        if (field === 'class_name') className = cellValue.trim();
-        if (field === 'attendance' && cellValue.trim() !== '') attendance = Number(cellValue.trim());
-        if (field === 'principal_remark') principalRemark = cellValue.trim();
-      });
-
-      if (!admissionNumber) {
-        errors.push(`Row ${rowNum}: Missing admission number`);
-        continue;
-      }
-      if (!studentName) {
-        errors.push(`Row ${rowNum}: Missing student full name`);
-        continue;
-      }
-      if (!className) {
-        errors.push(`Row ${rowNum}: Missing class`);
-        continue;
-      }
-
-      // Group wide subject columns for this student
-      const subjectMap = {};
-      wideSubjectColumns.forEach((col) => {
-        const val = row[col.index];
-        if (val !== undefined && val !== '') {
-          if (!subjectMap[col.subjectName]) {
-            subjectMap[col.subjectName] = { firstCa: 0, secondCa: 0, exam: 0 };
-          }
-          if (col.scoreType === 'first_ca') subjectMap[col.subjectName].firstCa = Number(val);
-          if (col.scoreType === 'second_ca') subjectMap[col.subjectName].secondCa = Number(val);
-          if (col.scoreType === 'exam') subjectMap[col.subjectName].exam = Number(val);
+      errors.push(`Could not detect result subject columns. Expected row headers admission_number, student_name, class, subject, first_ca, second_ca, exam or wide headers such as Mathematics_1st_CA. Detected headers: ${rawHeaders.join(', ')}`);
+    } else {
+      ['admission_number', 'student_name', 'class_name'].forEach((field) => {
+        if (firstIndex(field) === undefined) {
+          errors.push(`Missing required "${field}" column. Detected headers: ${rawHeaders.join(', ')}`);
         }
       });
 
-      for (const [subjectName, scores] of Object.entries(subjectMap)) {
-        parsedEntries.push({
-          rowNumber: rowNum,
-          admissionNumber,
-          studentName,
-          className,
-          subject: subjectName,
-          firstCa: scores.firstCa,
-          secondCa: scores.secondCa,
-          exam: scores.exam,
-          attendance,
-          principalRemark,
-          session: fallbackMeta.sessionName || null,
-          term: fallbackMeta.termName || null
+      for (const { cells, rowNumber } of dataRows) {
+        const read = (field) => {
+          const index = firstIndex(field);
+          return index === undefined ? '' : (cells[index] ?? '');
+        };
+        const subjectMap = new Map();
+        wideSubjectColumns.forEach((column) => {
+          if (!subjectMap.has(column.subjectName)) {
+            subjectMap.set(column.subjectName, {
+              first_ca: '',
+              second_ca: '',
+              exam: '',
+              presentColumns: new Set()
+            });
+          }
+          const scores = subjectMap.get(column.subjectName);
+          scores[column.scoreType] = cells[column.index] ?? '';
+          scores.presentColumns.add(column.scoreType);
         });
+
+        for (const [subjectName, scores] of subjectMap) {
+          entries.push({
+            rowNumber,
+            admissionNumber: read('admission_number'),
+            studentName: read('student_name'),
+            className: read('class_name'),
+            subject: subjectName,
+            firstCa: scores.first_ca,
+            secondCa: scores.second_ca,
+            exam: scores.exam,
+            attendance: read('attendance'),
+            principalRemark: read('principal_remark'),
+            session: read('session') || fallbackMeta.sessionName || '',
+            term: read('term') || fallbackMeta.termName || '',
+            missingScoreColumns: ['first_ca', 'second_ca', 'exam'].filter((field) => !scores.presentColumns.has(field)),
+            sourceRow: cells
+          });
+        }
       }
     }
   }
 
-  return { entries: parsedEntries, errors };
+  return { entries, errors, headers: rawHeaders };
 }
 
 /**
