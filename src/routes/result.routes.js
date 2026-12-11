@@ -222,7 +222,7 @@ router.post('/upload-csv', uploadCsv.single('csvFile'), async (req, res, next) =
         continue;
       }
 
-      const normalizeIdentity = (value) => String(value || '').trim().replace(/\\s+/g, ' ').toLocaleLowerCase();
+      const normalizeIdentity = (value) => String(value || '').trim().replace(/\s+/g, ' ').toLocaleLowerCase();
       const actualName = `${studentDoc.first_name || ''} ${studentDoc.last_name || ''}`.trim();
       if (normalizeIdentity(entry.studentName) !== normalizeIdentity(actualName)) {
         validationErrors.push(`Row ${rowNum}: Name "${entry.studentName}" does not match admission number "${studentDoc.admission_number}" (expected "${actualName}").`);
