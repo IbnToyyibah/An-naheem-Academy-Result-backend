@@ -347,7 +347,7 @@ export function parseResultsFromCsv(csvText, fallbackMeta = {}) {
 
     if (!wideSubjectColumns.length) {
       throw new Error(
-        'Could not detect "subject" column in CSV. Expected headers: admission_number, subject, first_ca, second_ca, exam'
+        `Could not detect result subject columns. Use row format headers admission_number, student_name, class, subject, first_ca, second_ca, exam, or wide headers such as Mathematics_1st_CA and Mathematics_Exam. Detected headers: ${rawHeaders.join(', ')}`
       );
     }
 
