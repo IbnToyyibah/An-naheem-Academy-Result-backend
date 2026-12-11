@@ -15,6 +15,9 @@ export function normalizeScore(score) {
   const secondCa = Number(score.secondCa ?? score.second_ca ?? 0);
   const exam = Number(score.exam ?? 0);
 
+  if (!Number.isFinite(firstCa)) throw new Error('1st CA must be a valid number');
+  if (!Number.isFinite(secondCa)) throw new Error('2nd CA must be a valid number');
+  if (!Number.isFinite(exam)) throw new Error('Exam score must be a valid number');
   if (firstCa < 0 || firstCa > 20) throw new Error('1st CA must be between 0 and 20');
   if (secondCa < 0 || secondCa > 20) throw new Error('2nd CA must be between 0 and 20');
   if (exam < 0 || exam > 60) throw new Error('Exam score must be between 0 and 60');
