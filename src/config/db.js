@@ -158,6 +158,23 @@ const resultUploadBatchSchema = new mongoose.Schema({
 resultUploadBatchSchema.index({ created_at: -1 });
 idVirtual(resultUploadBatchSchema);
 
+const ebookSchema = new mongoose.Schema({
+  title: { type: String, required: true, trim: true, maxlength: 160 },
+  class_name: { type: String, required: true, enum: ['JSS 1', 'JSS 2', 'JSS 3', 'SS 1', 'SS 2', 'SS 3'] },
+  subject_name: { type: String, required: true, trim: true },
+  file_name: { type: String, required: true },
+  file_url: { type: String, required: true },
+  file_public_id: { type: String, default: '' },
+  file_format: { type: String, enum: ['pdf', 'doc', 'docx', 'png', 'jpg', 'jpeg'], required: true },
+  uploaded_by: { type: String, default: '' }
+}, {
+  timestamps: { createdAt: 'created_at', updatedAt: 'updated_at' },
+  toJSON: { virtuals: true },
+  toObject: { virtuals: true }
+});
+ebookSchema.index({ class_name: 1, subject_name: 1, created_at: -1 });
+idVirtual(ebookSchema);
+
 const activityLogSchema = new mongoose.Schema({
   actor: { type: String, required: true },
   action: { type: String, required: true }
@@ -357,6 +374,7 @@ export const Session = mongoose.model('Session', sessionSchema);
 export const Term = mongoose.model('Term', termSchema);
 export const Result = mongoose.model('Result', resultSchema);
 export const ResultUploadBatch = mongoose.model('ResultUploadBatch', resultUploadBatchSchema);
+export const Ebook = mongoose.model('Ebook', ebookSchema);
 export const ActivityLog = mongoose.model('ActivityLog', activityLogSchema);
 export const PaymentSettings = mongoose.model('PaymentSettings', paymentSettingsSchema);
 export const NextTermSetting = mongoose.model('NextTermSetting', nextTermSettingSchema);

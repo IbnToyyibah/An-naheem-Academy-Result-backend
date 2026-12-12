@@ -27,3 +27,24 @@ export const uploadCsv = multer({
     cb(new Error('Only CSV files (.csv) are allowed'));
   }
 });
+
+const ebookExtensions = new Set(['.pdf', '.doc', '.docx', '.png', '.jpg', '.jpeg']);
+const ebookMimeTypes = new Set([
+  'application/pdf',
+  'application/msword',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  'application/octet-stream',
+  'application/zip',
+  'image/png',
+  'image/jpeg'
+]);
+
+export const uploadEbook = multer({
+  storage,
+  limits: { fileSize: 25 * 1024 * 1024 },
+  fileFilter: (_req, file, cb) => {
+    const extension = (file.originalname || '').toLowerCase().match(/\.[^.]+$/)?.[0];
+    if (ebookExtensions.has(extension) && ebookMimeTypes.has(file.mimetype?.toLowerCase())) return cb(null, true);
+    cb(new Error('Only PDF, Word (.doc/.docx), PNG, and JPEG files are allowed'));
+  }
+});

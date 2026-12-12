@@ -137,6 +137,33 @@ router.post('/parent/login', async (req, res, next) => {
   }
 });
 
+router.post('/student/login', async (req, res, next) => {
+  try {
+    const admissionNumber = normalizeAdmissionNumber(req.body?.admissionNumber || req.body?.studentId || '');
+    if (!isValidAdmissionNumber(admissionNumber)) {
+      return res.status(400).json({ message: 'Enter a valid Student ID, for example ANA/JSS1/001.' });
+    }
+
+    const student = await Student.findOne({ admission_number: admissionExactRegex(admissionNumber) }).populate('class_id');
+    if (!student) return res.status(404).json({ message: 'No student found with this Student ID.' });
+
+    const token = signToken({ id: student.id, role: 'student', studentId: student.id, admissionNumber: student.admission_number });
+    res.json({
+      token,
+      user: {
+        id: student.id,
+        role: 'student',
+        studentId: student.id,
+        admissionNumber: student.admission_number,
+        first_name: student.first_name,
+        last_name: student.last_name,
+        class_name: student.class_id?.class_name || '',
+        class_id: student.class_id?.id || null
+      }
+    });
+  } catch (error) { next(error); }
+});
+
 router.get('/me', authenticate, (req, res) => {
   res.json({ user: req.user });
 });
