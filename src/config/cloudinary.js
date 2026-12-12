@@ -57,17 +57,45 @@ export const uploadToCloudinary = (buffer, folder = 'passports') => {
   });
 };
 
+export const uploadEbookToCloudinary = (buffer, originalName, format) => {
+  const config = cloudinary.config();
+  if (!config.cloud_name && !process.env.CLOUDINARY_URL) {
+    return Promise.reject(new Error('Cloudinary is not configured. Configure Cloudinary to upload ebooks.'));
+  }
+
+  const normalizedFormat = String(format || '').toLowerCase();
+  const isImage = ['png', 'jpg', 'jpeg'].includes(normalizedFormat);
+  const resourceType = isImage ? 'image' : 'raw';
+  const baseName = originalName
+    .replace(/\.[^.]+$/, '')
+    .replace(/[^\w-]+/g, '-')
+    .replace(/^-+|-+$/g, '') || 'ebook';
+  const publicId = `${Date.now()}-${baseName}${isImage ? '' : `.${normalizedFormat}`}`;
+
+  return new Promise((resolve, reject) => {
+    const stream = cloudinary.uploader.upload_stream({
+      folder: 'ebooks',
+      resource_type: resourceType,
+      public_id: publicId
+    }, (error, result) => {
+      if (error) return reject(error);
+      resolve({ ...result, resource_type: resourceType });
+    });
+    stream.end(buffer);
+  });
+};
+
 /**
  * Deletes an image from Cloudinary using its secure URL or public ID.
  * @param {string} urlOrPublicId - Secure URL or public ID of the image
  * @returns {Promise<object>} - Cloudinary deletion result
  */
-export const deleteFromCloudinary = async (urlOrPublicId) => {
+export const deleteFromCloudinary = async (urlOrPublicId, resourceType = 'image') => {
   if (!urlOrPublicId) return null;
 
   const config = cloudinary.config();
   if (!config.cloud_name && !process.env.CLOUDINARY_URL) {
-    console.warn('Cloudinary is not configured. Skipping image deletion for:', urlOrPublicId);
+    console.warn('Cloudinary is not configured. Skipping deletion for:', urlOrPublicId);
     return null;
   }
 
@@ -92,7 +120,7 @@ export const deleteFromCloudinary = async (urlOrPublicId) => {
   }
 
   return new Promise((resolve, reject) => {
-    cloudinary.uploader.destroy(publicId, (error, result) => {
+    cloudinary.uploader.destroy(publicId, { resource_type: resourceType, invalidate: true }, (error, result) => {
       if (error) return reject(error);
       resolve(result);
     });

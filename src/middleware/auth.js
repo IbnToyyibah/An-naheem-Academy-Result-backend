@@ -19,6 +19,11 @@ function normalizeUser(payload) {
     user.admissionNumber = user.admissionNumber || user.admission_number || undefined;
   }
 
+  if (user.role === 'student') {
+    user.studentId = user.studentId || user.id;
+    user.admissionNumber = user.admissionNumber || user.admission_number || undefined;
+  }
+
   if (user.role === 'admin') {
     user.email = user.email || user.emailAddress || undefined;
   }
@@ -46,8 +51,8 @@ export function authenticate(req, res, next) {
       return res.status(401).json({ message: 'Invalid token role' });
     }
 
-    if (req.user.role === 'parent' && !req.user.studentId) {
-      return res.status(401).json({ message: 'Parent token missing studentId' });
+    if (['parent', 'student'].includes(req.user.role) && !req.user.studentId) {
+      return res.status(401).json({ message: 'Student account token missing studentId' });
     }
 
     next();
