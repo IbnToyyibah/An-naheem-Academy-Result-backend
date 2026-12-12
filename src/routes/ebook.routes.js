@@ -5,8 +5,6 @@ import { uploadEbook } from '../middleware/upload.js';
 import { uploadEbookToCloudinary, deleteFromCloudinary } from '../config/cloudinary.js';
 import { getClassLevel } from '../utils/subject-level.js';
 import mongoose from 'mongoose';
-import { pipeline } from 'node:stream/promises';
-import { Readable } from 'node:stream';
 import jwt from 'jsonwebtoken';
 import { getJwtSecret } from '../utils/secrets.js';
 
@@ -25,25 +23,11 @@ router.get('/:id/file', async (req, res, next) => {
       return res.status(403).json({ message: 'This ebook is not assigned to your class.' });
     }
 
-    const upstream = await fetch(ebook.file_url);
-    if (!upstream.ok || !upstream.body) {
-      return res.status(502).json({ message: 'The ebook file could not be retrieved. Please contact the administrator.' });
-    }
-
-    const mimeTypes = {
-      pdf: 'application/pdf',
-      doc: 'application/msword',
-      docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-      png: 'image/png',
-      jpg: 'image/jpeg',
-      jpeg: 'image/jpeg'
-    };
-    const disposition = req.query.download === '1' ? 'attachment' : 'inline';
-    const safeFilename = ebook.file_name.replace(/[\r\n"\\]/g, '_');
-    res.setHeader('Content-Type', mimeTypes[ebook.file_format] || 'application/octet-stream');
-    res.setHeader('Content-Disposition', `${disposition}; filename="${safeFilename}"`);
     res.setHeader('Cache-Control', 'private, max-age=300');
-    await pipeline(Readable.fromWeb(upstream.body), res);
+    const deliveryUrl = req.query.download === '1'
+      ? ebook.file_url.replace('/upload/', '/upload/fl_attachment/')
+      : ebook.file_url;
+    return res.redirect(302, deliveryUrl);
   } catch (error) {
     if (error.name === 'JsonWebTokenError' || error.name === 'TokenExpiredError') {
       return res.status(401).json({ message: 'This ebook link has expired. Reload the ebook list and try again.' });
