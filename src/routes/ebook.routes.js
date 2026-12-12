@@ -75,7 +75,7 @@ router.get('/', async (req, res, next) => {
     const ebooks = await Ebook.find(filter).sort({ created_at: -1 });
     res.json(ebooks.map((ebook) => ({
       ...ebook.toJSON(),
-      file_access_url: `/api${req.baseUrl}/${ebook.id}/file?token=${encodeURIComponent(jwt.sign({
+      file_access_url: `${req.baseUrl}/${ebook.id}/file?token=${encodeURIComponent(jwt.sign({
         purpose: 'ebook-file',
         ebookId: ebook.id,
         role: req.user.role,
