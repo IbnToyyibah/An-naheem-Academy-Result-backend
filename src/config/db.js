@@ -160,6 +160,7 @@ idVirtual(resultUploadBatchSchema);
 
 const ebookSchema = new mongoose.Schema({
   title: { type: String, required: true, trim: true, maxlength: 160 },
+  description: { type: String, default: '', trim: true, maxlength: 500 },
   class_name: { type: String, required: true, enum: ['JSS 1', 'JSS 2', 'JSS 3', 'SS 1', 'SS 2', 'SS 3'] },
   subject_name: { type: String, required: true, trim: true },
   file_name: { type: String, required: true },

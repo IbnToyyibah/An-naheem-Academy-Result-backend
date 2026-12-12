@@ -5,9 +5,52 @@ import { uploadEbook } from '../middleware/upload.js';
 import { uploadEbookToCloudinary, deleteFromCloudinary } from '../config/cloudinary.js';
 import { getClassLevel } from '../utils/subject-level.js';
 import mongoose from 'mongoose';
+import { pipeline } from 'node:stream/promises';
+import { Readable } from 'node:stream';
+import jwt from 'jsonwebtoken';
+import { getJwtSecret } from '../utils/secrets.js';
 
 const router = Router();
 const validClassNames = ['JSS 1', 'JSS 2', 'JSS 3', 'SS 1', 'SS 2', 'SS 3'];
+
+router.get('/:id/file', async (req, res, next) => {
+  try {
+    const claims = jwt.verify(String(req.query.token || ''), getJwtSecret());
+    if (claims.purpose !== 'ebook-file' || claims.ebookId !== req.params.id) {
+      return res.status(401).json({ message: 'This ebook link has expired. Reload the ebook list and try again.' });
+    }
+    const ebook = await Ebook.findById(req.params.id);
+    if (!ebook) return res.status(404).json({ message: 'Ebook not found.' });
+    if (claims.role !== 'admin' && claims.className !== ebook.class_name) {
+      return res.status(403).json({ message: 'This ebook is not assigned to your class.' });
+    }
+
+    const upstream = await fetch(ebook.file_url);
+    if (!upstream.ok || !upstream.body) {
+      return res.status(502).json({ message: 'The ebook file could not be retrieved. Please contact the administrator.' });
+    }
+
+    const mimeTypes = {
+      pdf: 'application/pdf',
+      doc: 'application/msword',
+      docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      png: 'image/png',
+      jpg: 'image/jpeg',
+      jpeg: 'image/jpeg'
+    };
+    const disposition = req.query.download === '1' ? 'attachment' : 'inline';
+    const safeFilename = ebook.file_name.replace(/[\r\n"\\]/g, '_');
+    res.setHeader('Content-Type', mimeTypes[ebook.file_format] || 'application/octet-stream');
+    res.setHeader('Content-Disposition', `${disposition}; filename="${safeFilename}"`);
+    res.setHeader('Cache-Control', 'private, max-age=300');
+    await pipeline(Readable.fromWeb(upstream.body), res);
+  } catch (error) {
+    if (error.name === 'JsonWebTokenError' || error.name === 'TokenExpiredError') {
+      return res.status(401).json({ message: 'This ebook link has expired. Reload the ebook list and try again.' });
+    }
+    next(error);
+  }
+});
 
 router.use(authenticate);
 
@@ -30,7 +73,15 @@ router.get('/', async (req, res, next) => {
     }
     if (req.query.subject) filter.subject_name = String(req.query.subject);
     const ebooks = await Ebook.find(filter).sort({ created_at: -1 });
-    res.json(ebooks);
+    res.json(ebooks.map((ebook) => ({
+      ...ebook.toJSON(),
+      file_access_url: `${req.baseUrl}/${ebook.id}/file?token=${encodeURIComponent(jwt.sign({
+        purpose: 'ebook-file',
+        ebookId: ebook.id,
+        role: req.user.role,
+        className: req.user.role === 'admin' ? undefined : filter.class_name
+      }, getJwtSecret(), { expiresIn: '30m' }))}`
+    })));
   } catch (error) { next(error); }
 });
 
@@ -39,8 +90,10 @@ export const ebookUploadHandler = [requireRole('admin'), uploadEbook.single('fil
   let uploadedResourceType = 'raw';
   try {
     const title = String(req.body?.title || '').trim();
+    const description = String(req.body?.description || '').trim();
     const subjectName = String(req.body?.subjectName || '').trim();
     if (!title || title.length > 160) return res.status(400).json({ message: 'Enter a title of up to 160 characters.' });
+    if (description.length > 500) return res.status(400).json({ message: 'Description must be 500 characters or fewer.' });
 
     let selectedClasses;
     if (req.body?.classNames === undefined) {
@@ -76,6 +129,7 @@ export const ebookUploadHandler = [requireRole('admin'), uploadEbook.single('fil
     uploadedResourceType = uploaded.resource_type || (['png', 'jpg', 'jpeg'].includes(format) ? 'image' : 'raw');
     const ebookDocuments = selectedClasses.map((className) => new Ebook({
       title,
+      description,
       class_name: className,
       subject_name: isStoryBooks ? 'Story Books' : subject.subject_name,
       file_name: req.file.originalname,
