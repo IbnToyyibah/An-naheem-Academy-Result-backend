@@ -90,8 +90,10 @@ export const ebookUploadHandler = [requireRole('admin'), uploadEbook.single('fil
   let uploadedResourceType = 'raw';
   try {
     const title = String(req.body?.title || '').trim();
+    const description = String(req.body?.description || '').trim();
     const subjectName = String(req.body?.subjectName || '').trim();
     if (!title || title.length > 160) return res.status(400).json({ message: 'Enter a title of up to 160 characters.' });
+    if (description.length > 500) return res.status(400).json({ message: 'Description must be 500 characters or fewer.' });
 
     let selectedClasses;
     if (req.body?.classNames === undefined) {
@@ -127,6 +129,7 @@ export const ebookUploadHandler = [requireRole('admin'), uploadEbook.single('fil
     uploadedResourceType = uploaded.resource_type || (['png', 'jpg', 'jpeg'].includes(format) ? 'image' : 'raw');
     const ebookDocuments = selectedClasses.map((className) => new Ebook({
       title,
+      description,
       class_name: className,
       subject_name: isStoryBooks ? 'Story Books' : subject.subject_name,
       file_name: req.file.originalname,
