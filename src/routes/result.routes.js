@@ -7,9 +7,103 @@ import { normalizeScore } from '../utils/grading.js';
 import { logActivity } from '../utils/activity.js';
 import { subjectSupportsClass } from '../utils/subject-level.js';
 import { generateCsvTemplate } from '../utils/csv.js';
+import { createXlsxWorkbook } from '../utils/xlsxWorkbook.js';
 
 const router = Router();
 router.use(authenticate, requireRole('admin'));
+
+// Download a server-generated workbook containing every class in a school section.
+router.get('/download-workbook', async (req, res, next) => {
+  try {
+    const { sessionId, termId, level, classId } = req.query;
+    if (!mongoose.Types.ObjectId.isValid(sessionId) || !mongoose.Types.ObjectId.isValid(termId)) {
+      return res.status(400).json({ message: 'Select a valid session and term.' });
+    }
+    if (!['all', 'class'].includes(level) || (level === 'class' && !mongoose.Types.ObjectId.isValid(classId))) {
+      return res.status(400).json({ message: 'Select a class or choose all classes.' });
+    }
+    const [session, term, classes] = await Promise.all([
+      Session.findById(sessionId).lean(),
+      Term.findById(termId).lean(),
+      Class.find().lean()
+    ]);
+    if (!session || !term) return res.status(404).json({ message: 'The selected session or term was not found.' });
+
+    const levelClasses = classes
+      .filter((item) => level === 'class' ? String(item._id) === String(classId) : /^(JSS|SS)\s*[1-3]$/i.test(item.class_name.trim()))
+      .sort((a, b) => a.class_name.localeCompare(b.class_name, undefined, { numeric: true }));
+    if (!levelClasses.length) return res.status(404).json({ message: 'No classes were found for this section.' });
+    if (level === 'class' && !/^(JSS|SS)\s*[1-3]$/i.test(levelClasses[0].class_name.trim())) {
+      return res.status(400).json({ message: 'Select a JSS1–JSS3 or SS1–SS3 class.' });
+    }
+
+    const sheets = [];
+    for (const klass of levelClasses) {
+      const classLevel = /^(SS)\s*[1-3]$/i.test(klass.class_name.trim()) ? 'senior' : 'junior';
+      const subjects = await Subject.find({ class_levels: classLevel }).sort({ subject_name: 1 }).lean();
+      const students = await Student.find({ class_id: klass._id }).sort({ last_name: 1, first_name: 1, admission_number: 1 }).lean();
+      const studentIds = students.map((student) => student._id);
+      const records = studentIds.length ? await Result.find({
+        student_id: { $in: studentIds }, session_id: session._id, term_id: term._id
+      }).lean() : [];
+      const byStudent = new Map(students.map((student) => [String(student._id), new Map()]));
+      for (const record of records) byStudent.get(String(record.student_id))?.set(String(record.subject_id), record);
+
+      const rows = students.map((student) => {
+        const scores = subjects.map((subject) => byStudent.get(String(student._id))?.get(String(subject._id)));
+        const present = scores.map((record) => record && Number(record.total)).filter(Number.isFinite);
+        return {
+          student,
+          scores,
+          total: present.reduce((sum, value) => sum + value, 0),
+          average: present.length ? present.reduce((sum, value) => sum + value, 0) / present.length : null
+        };
+      });
+      const rankOrder = [...rows].sort((a, b) => b.total - a.total || `${a.student.last_name} ${a.student.first_name}`.localeCompare(`${b.student.last_name} ${b.student.first_name}`));
+      let rank = 0;
+      let previousTotal = null;
+      const positions = new Map();
+      rankOrder.forEach((row, index) => {
+        if (row.total !== previousTotal) rank = index + 1;
+        previousTotal = row.total;
+        positions.set(String(row.student._id), row.total > 0 ? rank : '');
+      });
+
+      const headers = ['S/N', 'Matric Number', 'Name', 'Class', ...subjects.map((subject) => subject.subject_name), 'Total', 'Average', 'Position'];
+      const sheetRows = [
+        ['AN-NAHEEM ACADEMY'],
+        [`Session: ${session.session_name}    Term: ${term.term_name}`],
+        [klass.class_name],
+        headers
+      ];
+      rows.forEach(({ student, scores, total, average }, index) => {
+        sheetRows.push([
+          index + 1,
+          String(student.admission_number || ''),
+          `${student.last_name} ${student.first_name}`.trim(),
+          klass.class_name,
+          ...scores.map((record) => record && Number.isFinite(Number(record.total)) ? Number(record.total) : null),
+          total,
+          average === null ? null : Number(average.toFixed(2)),
+          positions.get(String(student._id))
+        ]);
+      });
+      sheets.push({ name: klass.class_name, rows: sheetRows });
+    }
+
+    const safeSession = session.session_name.replace(/[^a-z0-9-]/gi, '-');
+    const termIndex = ['first', 'second', 'third'].findIndex((word) => term.term_name.toLowerCase().includes(word));
+    const safeTerm = termIndex >= 0
+      ? `Term${termIndex + 1}`
+      : term.term_name.replace(/[^a-z0-9-]/gi, '-').replace(/-+/g, '');
+    const filename = `${level === 'class' ? levelClasses[0].class_name.replace(/\s+/g, '') : 'All_Classes'}_Results_${safeSession}_${safeTerm}.xlsx`;
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    res.send(Buffer.from(createXlsxWorkbook(sheets)));
+  } catch (error) {
+    next(error);
+  }
+});
 
 // -------------------------------------------------------------
 // Download CSV Template (blank or pre-filled with real students)
