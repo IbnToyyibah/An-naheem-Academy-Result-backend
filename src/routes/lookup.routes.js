@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { Class, serialize, serializeMany, Session, Subject, Term } from '../config/db.js';
+import { Class, Result, serialize, serializeMany, Session, Subject, Term } from '../config/db.js';
 import { authenticate, requireRole } from '../middleware/auth.js';
 import { logActivity } from '../utils/activity.js';
 
@@ -50,7 +50,19 @@ function crudRoutes(table, column, label) {
   router.post(`/${table}`, authenticate, requireRole('admin'), async (req, res, next) => {
     try {
       const value = req.body[column];
-      const payload = { [column]: value };
+      const payload = { [column]: table === 'subjects' && typeof value === 'string' ? value.trim() : value };
+      if (table === 'subjects') {
+        if (typeof value !== 'string' || !value.trim()) {
+          return res.status(400).json({ message: 'Subject name is required' });
+        }
+        const duplicate = await Subject.findOne({
+          subject_name: value.trim(),
+          _id: { $ne: req.params.id }
+        }).select('_id').lean();
+        if (duplicate) {
+          return res.status(409).json({ message: 'A subject with this name already exists' });
+        }
+      }
       if (table === 'sessions') payload.is_current = Boolean(req.body.is_current);
       if (table === 'subjects') {
         const levels = req.body.class_levels || ['junior'];
@@ -81,8 +93,14 @@ function crudRoutes(table, column, label) {
       if (table === 'sessions') {
         payload.is_current = Boolean(req.body.is_current);
       }
-      await models[table].findByIdAndUpdate(req.params.id, payload);
-      await logActivity('Admin', `Updated ${label}: ${value}`);
+      const result = await models[table].findByIdAndUpdate(req.params.id, payload, {
+        new: true,
+        runValidators: true
+      });
+      if (!result) {
+        return res.status(404).json({ message: `${label} not found` });
+      }
+      await logActivity('Admin', `Updated ${label}: ${payload[column]}`);
       res.json({ message: `${label} updated` });
     } catch (error) {
       next(error);
@@ -91,6 +109,11 @@ function crudRoutes(table, column, label) {
 
   router.delete(`/${table}/:id`, authenticate, requireRole('admin'), async (req, res, next) => {
     try {
+      if (table === 'subjects' && await Result.exists({ subject_id: req.params.id })) {
+        return res.status(409).json({
+          message: 'This subject has saved student results. Edit its name instead to preserve those results.'
+        });
+      }
       await models[table].findByIdAndDelete(req.params.id);
       await logActivity('Admin', `Deleted ${label}`);
       res.json({ message: `${label} deleted` });
